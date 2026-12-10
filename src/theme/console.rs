@@ -246,7 +246,12 @@ impl Console {
             pal,
             blink_off: red && (t / 450) % 2 == 1,
             red,
-            cond: self.cond,
+            // a rejected password shows as condition red while the alert lasts
+            cond: if ui.denied(t) {
+                Condition::Red
+            } else {
+                self.cond
+            },
             page: self.page,
             press: self
                 .press
@@ -679,8 +684,9 @@ impl Panel {
             Condition::Red => 0xff3b30,
         };
         let col = self.chrome(ctx, cc, pressed(Hit::Cond));
-        if col as u64 != self.cond_shown {
-            self.cond_shown = col as u64;
+        let key = (col as u64) << 8 | ctx.cond as u64;
+        if key != self.cond_shown {
+            self.cond_shown = key;
             let r = self.cond_r;
             c.fill_rect(r, BLACK);
             c.round_rect(r, [self.u * 3.0, 0.0, 0.0, 0.0], col);
@@ -1419,7 +1425,18 @@ impl Panel {
 }
 
 fn draw_elbow(c: &mut Canvas, e: &Elbow, col: u32, sm: (i32, i32), u: f32) {
-    c.fill_rect(e.r, BLACK);
+    // The elbow's box reaches past the arm into the content area beside it
+    // (header grid, page title, page). Clear only the arm, the bar and the
+    // inner fillet, so a repaint does not punch black holes into those.
+    let fil = e.inner.ceil() as i32 + 1;
+    let (bar_y, fil_y) = if e.top {
+        (e.r.y, e.r.y + e.bar)
+    } else {
+        (e.r.bottom() - e.bar, e.r.bottom() - e.bar - fil)
+    };
+    c.fill_rect(Rect::new(e.r.x, e.r.y, e.arm, e.r.h), BLACK);
+    c.fill_rect(Rect::new(e.r.x, bar_y, e.r.w, e.bar), BLACK);
+    c.fill_rect(Rect::new(e.r.x + e.arm, fil_y, fil, fil), BLACK);
     let (x0, y0, x1, y1) = (
         e.r.x as f32,
         e.r.y as f32,
@@ -1516,6 +1533,28 @@ mod tests {
         con.tick(&mut c, 1000 + LONG_PRESS_MS, &ui, &mut d);
         con.release(5, 5, 1000 + LONG_PRESS_MS + 10);
         assert_eq!(con.cond, Condition::Green);
+
+        // a rejected password turns the condition block red, not just the chrome
+        let mut denied = Ui::new();
+        denied.phase = Phase::Denied;
+        denied.denied_until = 3000;
+        assert_eq!(con.ctx(&denied, 2000).cond, Condition::Red);
+        assert_eq!(con.ctx(&denied, 3000).cond, Condition::Green);
+
+        // repainting an elbow leaves the content beside it alone
+        let p = &con.panels[0];
+        let (e, title) = (p.elbows[1].r, p.ptitle_r);
+        let probe = e.intersect(&title);
+        assert!(!probe.is_empty());
+        let grab = |c: &Canvas| {
+            let mut o = Canvas::new(probe, BLACK);
+            o.copy_from(c);
+            o.px
+        };
+        let before = grab(&c);
+        assert!(before.iter().any(|&px| px != BLACK));
+        draw_elbow(&mut c, &p.elbows[1], WHITE, p.sm, p.u);
+        assert_eq!(before, grab(&c));
 
         // block flips
         let b = con.panels[0].blocks[0].r;
