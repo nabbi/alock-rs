@@ -19,6 +19,7 @@ authentication.
 | **long press anywhere** (0.7 s) | toggles **red alert**: the whole frame flashes red |
 | typing | blocks flash on each key |
 | wrong password | brief red alert and ACCESS DENIED |
+| Caps Lock on | yellow CASE MODULATION: UPPER strip in the auth panel |
 
 Everything is original and drawn in code: shapes, palette, the 5×7 bitmap
 font, the labels and the compass-star emblem. No franchise names, fonts,

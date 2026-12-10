@@ -11,6 +11,7 @@
 //! - click a tab: switch screen; click inside a screen: ping / add contact
 //! - click a data row: pin its highlight
 //! - long press anywhere: toggle red alert
+//! - tabs 04, 03, 02, 01 in a row: run a self-test
 
 use super::{Env, Opts, Spec, Theme, need, num};
 use crate::render::{
@@ -81,6 +82,24 @@ const BLUE: [u32; 6] = [0x5b8def, 0x9db8ff, 0x8a7fe0, 0xb7d0ff, 0x4f74c8, 0x88aa
 const YELLOW: [u32; 6] = [0xffcc33, 0xffaa00, 0xffdd88, 0xcc9933, 0xffe0a0, 0xddaa44];
 const RED: [u32; 6] = [0xff3b30, 0xcc2222, 0xff6f61, 0xaa1f1f, 0xff9a8f, 0xe04848];
 const LONG_PRESS_MS: u64 = 700;
+/// Tabs clicked in this order, within `DIAG_WINDOW_MS`, start a self-test.
+const DIAG_SEQ: [usize; 4] = [3, 2, 1, 0];
+const DIAG_WINDOW_MS: u64 = 4000;
+/// The test sweeps the frame for `DIAG_TEST_MS`, then reports nominal until
+/// `DIAG_MS`.
+const DIAG_TEST_MS: u64 = 4500;
+const DIAG_MS: u64 = 6500;
+const SUBSYSTEMS: [&str; 8] = [
+    "PRIMARY POWER",
+    "SENSOR ARRAY",
+    "HARMONIC BUS",
+    "STELLAR REFERENCE",
+    "DATA CORE",
+    "DISPLAY MATRIX",
+    "INPUT LATTICE",
+    "AUTH CHANNEL",
+];
+const CAUTION: u32 = 0xffcc33;
 const PAGES: [&str; 4] = [
     "SENSOR SWEEP",
     "HARMONIC ANALYSIS",
@@ -184,6 +203,31 @@ struct Ctx<'a> {
     page: usize,
     press: Option<(usize, Hit)>,
     title: &'a str,
+    /// Milliseconds into a running self-test.
+    diag: Option<u64>,
+}
+
+impl Ctx<'_> {
+    /// 0 normal, 1 testing, 2 reporting nominal.
+    fn diag_stage(&self) -> u64 {
+        match self.diag {
+            None => 0,
+            Some(e) if e < DIAG_TEST_MS => 1,
+            Some(_) => 2,
+        }
+    }
+
+    /// While testing, the colour a wave rolling across the frame gives the
+    /// shape at `r`.
+    fn wave(&self, r: Rect, u: f32, color: usize) -> usize {
+        match self.diag {
+            Some(e) if e < DIAG_TEST_MS => {
+                let pos = (r.x + r.y) / (u * 3.0).max(1.0) as i32;
+                (e / 90 + 600 - pos.rem_euclid(600) as u64) as usize % 6
+            }
+            _ => color,
+        }
+    }
 }
 
 pub struct Console {
@@ -197,6 +241,9 @@ pub struct Console {
     last_keys: u64,
     last_frame: u64,
     auth_shown: u64,
+    /// Recent tab clicks (tab, time), for the self-test sequence.
+    tab_log: Vec<(usize, u64)>,
+    diag: Option<u64>,
 }
 
 impl Console {
@@ -218,6 +265,8 @@ impl Console {
             last_keys: 0,
             last_frame: 0,
             auth_shown: u64::MAX,
+            tab_log: Vec::new(),
+            diag: None,
         }
     }
 
@@ -259,6 +308,10 @@ impl Console {
                 .filter(|p| !p.fired)
                 .map(|p| (p.panel, p.hit)),
             title: "",
+            diag: self
+                .diag
+                .map(|d| t.saturating_sub(d))
+                .filter(|&e| e < DIAG_MS),
         }
     }
 
@@ -302,6 +355,9 @@ impl Theme for Console {
                     p.blocks[n].flash_until = t + 140;
                 }
             }
+        }
+        if self.diag.is_some_and(|d| t.saturating_sub(d) >= DIAG_MS) {
+            self.diag = None;
         }
         if t >= self.next_page {
             self.page = (self.page + 1) % PAGES.len();
@@ -386,6 +442,17 @@ impl Theme for Console {
             Hit::Tab(i) => {
                 self.page = i;
                 self.next_page = t + 3 * self.opts.cycle_ms;
+                self.tab_log.push((i, t));
+                if self.tab_log.len() > DIAG_SEQ.len() {
+                    self.tab_log.remove(0);
+                }
+                if self.tab_log.iter().map(|l| l.0).eq(DIAG_SEQ)
+                    && t - self.tab_log[0].1 <= DIAG_WINDOW_MS
+                {
+                    self.tab_log.clear();
+                    self.diag = Some(t);
+                    self.next_page = t + DIAG_MS + self.opts.cycle_ms;
+                }
             }
             Hit::Grid(row) => {
                 panel.grid_hi = if panel.grid_hi == Some(row) {
@@ -719,7 +786,8 @@ impl Panel {
 
         for i in 0..self.elbows.len() {
             let e = &self.elbows[i];
-            let col = self.chrome(ctx, ctx.pal[e.color], pressed(Hit::Elbow(i)));
+            let base = ctx.pal[ctx.wave(e.r, self.u, e.color)];
+            let col = self.chrome(ctx, base, pressed(Hit::Elbow(i)));
             let key = (col as u64) << 32 | e.code as u64;
             if key != e.shown {
                 draw_elbow(c, e, col, self.sm, self.u);
@@ -735,8 +803,10 @@ impl Panel {
             let in_bar: Vec<usize> = (0..self.segs.len())
                 .filter(|&j| self.segs[j].bar == s.bar)
                 .collect();
-            let lit = in_bar[(scan + s.bar * 3) % in_bar.len()] == i && !ctx.red;
-            let mut col = self.chrome(ctx, ctx.pal[s.color], pressed(Hit::Seg(i)));
+            let lit =
+                in_bar[(scan + s.bar * 3) % in_bar.len()] == i && !ctx.red && ctx.diag.is_none();
+            let base = ctx.pal[ctx.wave(s.r, self.u, s.color)];
+            let mut col = self.chrome(ctx, base, pressed(Hit::Seg(i)));
             if lit && col != WHITE {
                 col = mix(col, WHITE, 0.45);
             }
@@ -755,10 +825,12 @@ impl Panel {
 
         for i in 0..self.blocks.len() {
             let b = &self.blocks[i];
-            let mut col = self.chrome(ctx, ctx.pal[b.color], pressed(Hit::Block(i)));
+            let base = ctx.pal[ctx.wave(b.r, self.u, b.color)];
+            let mut col = self.chrome(ctx, base, pressed(Hit::Block(i)));
             let blink_dim = b.blink.is_some_and(|p| (t / p) % 2 == 1);
             if col != WHITE {
-                if !b.lit || blink_dim {
+                // a self-test lights every block
+                if (!b.lit || blink_dim) && ctx.diag.is_none() {
                     col = dim(col, 0.38);
                 }
                 if t < b.flash_until {
@@ -787,7 +859,8 @@ impl Panel {
 
         // title and clock
         let (secs, clock) = clock();
-        let key = secs ^ (ctx.pal[0] as u64) << 32 ^ (ctx.red as u64) << 63;
+        let key =
+            secs ^ (ctx.pal[0] as u64) << 32 ^ ctx.diag_stage() << 61 ^ (ctx.red as u64) << 63;
         if key != self.header_shown {
             self.header_shown = key;
             let r = self.header_r;
@@ -805,7 +878,11 @@ impl Panel {
             };
             c.text(r.right() - tw, r.y, title, self.lg.0, self.lg.1, tcol);
             let y = r.y + 7 * self.lg.1 + (self.u * 0.6) as i32;
-            let sub = "CONSOLE SECURED";
+            let sub = match ctx.diag_stage() {
+                0 => "CONSOLE SECURED",
+                1 => "DIAGNOSTIC LEVEL 1",
+                _ => "ALL SYSTEMS NOMINAL",
+            };
             let sw = text_width(sub, self.md.0);
             c.text(
                 r.right() - sw,
@@ -828,14 +905,23 @@ impl Panel {
             dmg.push(r);
         }
 
-        let key = (t / 250)
+        let testing = ctx.diag_stage() == 1;
+        let step = if testing { 120 } else { 250 };
+        let key = (t / step)
             ^ ((ctx.pal[0] as u64) << 40)
-            ^ self.grid_hi.map_or(0, |r| r as u64 + 1) << 56;
+            ^ self.grid_hi.map_or(0, |r| r as u64 + 1) << 56
+            ^ (testing as u64) << 63;
         if key != self.grids_shown {
             self.grids_shown = key;
-            let auto_hi = (t / 900) as usize;
-            self.draw_grid(c, self.hgrid_r, self.seed, ctx, Some(auto_hi), true);
-            self.draw_grid(c, self.grid_r, self.seed ^ 0x55, ctx, self.grid_hi, false);
+            // a self-test sweeps a highlight down both grids
+            let (auto_hi, grid_hi) = if testing {
+                let row = Some((t / 120) as usize);
+                (row, row)
+            } else {
+                (Some((t / 900) as usize), self.grid_hi)
+            };
+            self.draw_grid(c, self.hgrid_r, self.seed, ctx, auto_hi, true);
+            self.draw_grid(c, self.grid_r, self.seed ^ 0x55, ctx, grid_hi, false);
             dmg.push(self.hgrid_r);
             dmg.push(self.grid_r);
         }
@@ -843,7 +929,8 @@ impl Panel {
         let tab_pressed = (0..self.tabs.len())
             .find(|&i| pressed(Hit::Tab(i)))
             .map_or(0, |i| i as u64 + 1);
-        let key = ctx.page as u64 | tab_pressed << 8 | (ctx.pal[0] as u64) << 16;
+        let key =
+            ctx.page as u64 | tab_pressed << 8 | (ctx.pal[0] as u64) << 16 | ctx.diag_stage() << 48;
         if key != self.ptitle_shown {
             self.ptitle_shown = key;
             self.draw_page_title(c, ctx, tab_pressed);
@@ -897,8 +984,13 @@ impl Panel {
                 let cell = hash2(seed ^ (row as u64) << 20, col);
                 if !cell.is_multiple_of(9) {
                     let period = 250 * (1 + cell % 12);
-                    let v = hash2(cell, ctx.t / period) % 10u64.pow(digits as u32);
-                    let s = format!("{v:0digits$}");
+                    let s = if ctx.diag_stage() == 1 {
+                        // every segment lit
+                        "8".repeat(digits)
+                    } else {
+                        let v = hash2(cell, ctx.t / period) % 10u64.pow(digits as u32);
+                        format!("{v:0digits$}")
+                    };
                     let color = if is_hi {
                         BLACK
                     } else {
@@ -924,12 +1016,16 @@ impl Panel {
         let pill = Rect::new(r.x, r.y, first_tab - r.x - (self.u * 0.8) as i32, r.h);
         let col = rgb(ctx.pal[if ctx.red { 0 } else { 4 }]);
         c.round_rect(pill, [r.h as f32 / 2.0, 0.0, 0.0, r.h as f32 / 2.0], col);
-        let label = format!(
-            "{}  {:02}-{}",
-            PAGES[ctx.page],
-            ctx.page + 1,
-            400 + self.seed % 600
-        );
+        let label = if ctx.diag.is_some() {
+            format!("DIAGNOSTIC LEVEL 1  00-{}", 400 + self.seed % 600)
+        } else {
+            format!(
+                "{}  {:02}-{}",
+                PAGES[ctx.page],
+                ctx.page + 1,
+                400 + self.seed % 600
+            )
+        };
         let p = (self.u * 0.3) as i32;
         let w = text_width(&label, self.md.0);
         c.text(
@@ -1007,6 +1103,7 @@ impl Panel {
         let r = self.page_r;
         let c = &mut Canvas::new(r, BLACK);
         match ctx.page {
+            _ if ctx.diag.is_some() => self.page_diag(c, ctx),
             0 => self.page_radar(c, ctx),
             1 => self.page_harmonic(c, ctx),
             2 => self.page_power(c, ctx),
@@ -1024,6 +1121,51 @@ impl Panel {
             );
         }
         out.copy_from(c);
+    }
+
+    /// Self-test: subsystems checked one by one, then a nominal report.
+    fn page_diag(&self, c: &mut Canvas, ctx: &Ctx) {
+        let r = self.page_r;
+        let e = ctx.diag.unwrap_or(0);
+        let (sx, sy) = self.sm;
+        let p = (self.u * 0.8) as i32;
+        if e >= DIAG_TEST_MS {
+            let (mx, my) = self.md;
+            for (i, line) in ["ALL SYSTEMS", "NOMINAL"].iter().enumerate() {
+                let w = text_width(line, mx);
+                let y = r.y + r.h / 2 - 8 * my + i as i32 * 9 * my;
+                c.text(r.x + (r.w - w) / 2, y, line, mx, my, rgb(ctx.pal[1]));
+            }
+            return;
+        }
+        let step = DIAG_TEST_MS / SUBSYSTEMS.len() as u64;
+        let cols = ((r.w - 2 * p) / (6 * sx)).max(1) as usize;
+        let lh = 10 * sy;
+        let mut y = r.y + p;
+        for (i, name) in SUBSYSTEMS.iter().enumerate() {
+            if y + 7 * sy > r.bottom() - 2 * p {
+                break;
+            }
+            let start = i as u64 * step;
+            let (status, col) = if e >= start + step {
+                ("OK", rgb(ctx.pal[1]))
+            } else if e >= start {
+                let on = (e / 150).is_multiple_of(2);
+                ("TESTING", if on { WHITE } else { rgb(ctx.pal[4]) })
+            } else {
+                ("STANDBY", dim(rgb(ctx.pal[3]), 0.5))
+            };
+            let dots = cols.saturating_sub(name.len() + status.len() + 2);
+            let line = format!("{name} {} {status}", ".".repeat(dots));
+            c.text(r.x + p, y, &line, sx, sy, col);
+            y += lh;
+        }
+        // progress bar along the bottom
+        let bh = 4 * sy;
+        let bar = Rect::new(r.x + p, r.bottom() - p - bh, r.w - 2 * p, bh);
+        c.fill_rect(bar, dim(rgb(ctx.pal[3]), 0.3));
+        let done = (bar.w.max(0) as u64 * e / DIAG_TEST_MS) as i32;
+        c.fill_rect(Rect::new(bar.x, bar.y, done, bar.h), rgb(ctx.pal[0]));
     }
 
     fn page_radar(&self, c: &mut Canvas, ctx: &Ctx) {
@@ -1398,6 +1540,24 @@ impl Panel {
             }
         }
         y += 4 * sy + p * 2;
+        // Caps Lock: a caution strip along the bottom, before a password
+        // goes wrong for it
+        let mut bottom = r.bottom();
+        if ui.caps {
+            let (sx, sy) = self.sm;
+            let h = 7 * sy + p;
+            let strip = Rect::new(x, r.bottom() - p - h, r.right() - x - p, h);
+            if strip.y >= y && strip.w > 0 {
+                c.pill(strip, rgb(CAUTION));
+                let label = if text_width("CASE MODULATION: UPPER", sx) + 2 * h <= strip.w {
+                    "CASE MODULATION: UPPER"
+                } else {
+                    "CAPS"
+                };
+                c.text(strip.x + h / 2, strip.y + p / 2, label, sx, sy, BLACK);
+                bottom = strip.y - p;
+            }
+        }
         if let Some(msg) = &ui.message {
             let (sx, sy) = self.sm;
             let per = ((r.right() - x) / (6 * sx)).max(4) as usize;
@@ -1414,7 +1574,7 @@ impl Panel {
             }
             lines.push(line);
             for l in lines.iter().take(3) {
-                if y + 7 * sy > r.bottom() {
+                if y + 7 * sy > bottom {
                     break;
                 }
                 c.text(x, y, l, sx, sy, rgb(ctx.pal[4]));
@@ -1569,6 +1729,46 @@ mod tests {
         con.release(tab.x + 1, tab.y + 1, 6010);
         assert_eq!(con.page, 2);
 
+        // tabs 04 03 02 01 run the self-test, which then ends by itself
+        let tabs = con.panels[0].tabs.clone();
+        let click = |con: &mut Console, i: usize, t: u64| {
+            con.press(tabs[i].x + 1, tabs[i].y + 1, t);
+            con.release(tabs[i].x + 1, tabs[i].y + 1, t + 10);
+        };
+        for (k, i) in [3, 2, 1, 0].into_iter().enumerate() {
+            click(&mut con, i, 6100 + k as u64 * 300);
+        }
+        let start = 6100 + 3 * 300 + 10;
+        assert_eq!(con.ctx(&ui, start + 100).diag_stage(), 1);
+        assert_eq!(con.ctx(&ui, start + DIAG_TEST_MS).diag_stage(), 2);
+        for e in (0..DIAG_MS).step_by(250) {
+            con.tick(&mut c, start + e, &ui, &mut d);
+        }
+        con.tick(&mut c, start + DIAG_MS, &ui, &mut d);
+        assert!(con.diag.is_none());
+        // too slow, or out of order, does nothing
+        for (k, i) in [3, 2, 1, 0].into_iter().enumerate() {
+            click(&mut con, i, 20_000 + k as u64 * 2000);
+        }
+        assert!(con.diag.is_none());
+        for (k, i) in [0, 1, 2, 3].into_iter().enumerate() {
+            click(&mut con, i, 30_000 + k as u64 * 100);
+        }
+        assert!(con.diag.is_none());
+
+        // Caps Lock shows a caution strip in the auth panel
+        let ar = con.panels[0].auth_r;
+        let probe = Rect::new(ar.x, ar.bottom() - ar.h / 4, ar.w, ar.h / 4);
+        let strip = |caps: bool| {
+            let mut ui = Ui::new();
+            ui.caps = caps;
+            let mut o = Canvas::new(probe, BLACK);
+            con.overlay(&mut o, 40_000, &ui);
+            o.px.iter().filter(|&&px| px == rgb(CAUTION)).count()
+        };
+        assert_eq!(strip(false), 0);
+        assert!(strip(true) > 0);
+
         // every page renders without panicking, also on a tiny monitor
         for page in 0..4 {
             con.page = page;
@@ -1630,8 +1830,10 @@ mod fuzz {
                             [(r >> 52) as usize % 4];
                         ui.denied_until = t + 500;
                         ui.message = (r >> 56 & 1 == 1).then(|| "Place your finger ".repeat(40));
+                        ui.caps = r >> 57 & 1 == 1;
                     }
                     5 => con.page = (r >> 44) as usize % PAGES.len(),
+                    6 if r >> 44 & 3 == 0 => con.diag = Some(t),
                     _ => {}
                 }
                 con.tick(&mut c, t, &ui, &mut d);

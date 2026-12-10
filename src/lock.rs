@@ -120,6 +120,7 @@ pub fn run(cfg: Config) -> Result<(), Box<dyn Error>> {
     let blank = blank_cursor(&conn, screen.root)?;
     let mask = EventMask::EXPOSURE
         | EventMask::KEY_PRESS
+        | EventMask::KEY_RELEASE
         | EventMask::VISIBILITY_CHANGE
         | EventMask::BUTTON_PRESS
         | EventMask::BUTTON_RELEASE
@@ -198,6 +199,7 @@ pub fn run(cfg: Config) -> Result<(), Box<dyn Error>> {
     }
     if let Ok(p) = lk.conn.query_pointer(screen.root)?.reply() {
         lk.ptr = (p.root_x as i32, p.root_y as i32);
+        lk.ui.caps = p.mask.contains(KeyButMask::LOCK);
     }
     lk.damage.push(full);
     // the layout may have changed between connecting and selecting events
@@ -502,6 +504,13 @@ impl Locker {
         self.damage = vec![full];
     }
 
+    fn set_caps(&mut self, on: bool) {
+        if self.ui.caps != on {
+            self.ui.caps = on;
+            self.ui_changed();
+        }
+    }
+
     fn ui_changed(&mut self) {
         let r = self.theme.overlay_rects();
         self.damage.extend(r);
@@ -535,6 +544,8 @@ impl Locker {
         let mut relayout = false;
         let mut raise = false;
         let mut raised_at = 0u64;
+        // a key was released; read the modifier state once events are drained
+        let mut caps_query = false;
         let (mut boot, mut mono) = (
             clock_ms(libc::CLOCK_BOOTTIME),
             clock_ms(libc::CLOCK_MONOTONIC),
@@ -573,6 +584,16 @@ impl Locker {
                 if relayout {
                     relayout = false;
                     self.relayout();
+                }
+                // An event's state is the one from before it, so the press that
+                // toggles Caps Lock still shows the old state. Ask the server
+                // after a release instead.
+                if caps_query {
+                    caps_query = false;
+                    let reply = self.conn.query_pointer(self.root)?.reply();
+                    if let Ok(p) = reply {
+                        self.set_caps(p.mask.contains(KeyButMask::LOCK));
+                    }
                 }
                 if has_dpms && t.saturating_sub(dpms_checked) >= 2000 {
                     dpms_checked = t;
@@ -629,7 +650,9 @@ impl Locker {
                             self.ptr = (e.event_x as i32, e.event_y as i32);
                             self.theme.release(self.ptr.0, self.ptr.1, t);
                         }
+                        Event::KeyRelease(_) => caps_query = true,
                         Event::KeyPress(e) => {
+                            self.set_caps(e.state.contains(KeyButMask::LOCK));
                             let Some(key) = keymap.lookup(e.detail, u16::from(e.state)) else {
                                 continue;
                             };
@@ -800,7 +823,7 @@ impl Locker {
                 if raise {
                     wake = wake.min(raised_at + RAISE_MS);
                 }
-                if relayout {
+                if relayout || caps_query {
                     wake = t;
                 }
                 if !screen_off {
