@@ -1,7 +1,7 @@
 //! Cursor sprites. They are always composited in software onto the lock
 //! window; the X pointer itself is a 1x1 transparent cursor.
 
-use crate::render::{Sprite, over, rgb, scale, sd_polygon};
+use crate::render::{Canvas, Rect, Sprite, mix, over, rgb, scale, sd_polygon};
 use image::imageops::FilterType;
 
 pub struct CursorSet {
@@ -73,6 +73,63 @@ pub fn load_image(
         }],
         frame_ms: 0,
     })
+}
+
+/// An original terminal-window cursor: a rounded green square outline around
+/// a dark screen, with a `>` prompt and a block cursor. With `blink`, the block
+/// and border pulse between bright and dim every 500 ms.
+pub fn terminal(size: u32, color: u32, blink: bool) -> CursorSet {
+    let n = if blink { 2 } else { 1 };
+    let size = size.clamp(16, 512) as i32;
+    let frames = (0..n)
+        .map(|i| terminal_frame(size, rgb(color), i == 0 || !blink))
+        .collect();
+    CursorSet {
+        frames,
+        frame_ms: 500,
+    }
+}
+
+fn terminal_frame(size: i32, color: u32, lit: bool) -> Sprite {
+    let mut c = Canvas::new(Rect::new(0, 0, size, size), 0);
+    let dark = 0xff00_0000;
+    let pad = (size as f32 * 0.08).ceil().max(1.0) as i32;
+    let grow = (size / 24).max(1);
+    let r = Rect::new(pad, pad, size - 2 * pad, size - 2 * pad);
+    let radius = (size as f32 * 0.16).max(2.0);
+    let glow_r = Rect::new(pad - grow, pad - grow, r.w + 2 * grow, r.h + 2 * grow);
+    let glow = if lit { 0.24 } else { 0.10 };
+    c.round_rect(glow_r, [radius + grow as f32; 4], scale(color, glow));
+
+    let frame_col = if lit { color } else { mix(dark, color, 0.68) };
+    c.round_rect(r, [radius; 4], frame_col);
+
+    let b = (size / 24).max(1);
+    let ir = Rect::new(r.x + b, r.y + b, r.w - 2 * b, r.h - 2 * b);
+    let irad = (radius - b as f32).max(1.0);
+    c.round_rect(ir, [irad; 4], mix(dark, color, 0.10));
+
+    let s = ((size as f32 / 16.0).round() as i32).clamp(1, 32);
+    let gw = 5 * s;
+    let gap = 2 * s;
+    let bw = 3 * s;
+    let total = gw + gap + bw;
+    let x = ir.x + (ir.w - total).max(0) / 2;
+    let y = ir.y + (ir.h - 7 * s).max(0) / 2;
+    c.text(x, y, ">", s, s, frame_col);
+    let block = Rect::new(x + gw + gap, y, bw, 7 * s);
+    if lit {
+        c.fill_rect(block, color);
+    } else {
+        c.fill_rect(block, scale(color, 0.16));
+    }
+    Sprite {
+        w: size,
+        h: size,
+        hot_x: size / 2,
+        hot_y: size / 2,
+        px: c.px,
+    }
 }
 
 /// An original "compass star in an orbit ring" emblem with a soft
@@ -158,6 +215,29 @@ fn emblem_frame(size: i32, star: u32, ring: u32, glow: f32) -> Sprite {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_blinks_and_has_alpha_layers() {
+        let c = terminal(64, 0x00ff41, true);
+        assert_eq!(c.frames.len(), 2);
+        assert_eq!(c.frame_ms, 500);
+        assert!(c.animated());
+        assert_ne!(c.frames[0].px, c.frames[1].px);
+        assert_eq!(terminal(64, 0x00ff41, false).frames.len(), 1);
+        let s = &c.frames[0];
+        assert_eq!((s.w, s.h), (64, 64));
+        let alphas: std::collections::BTreeSet<u32> = s.px.iter().map(|p| p >> 24).collect();
+        assert!(alphas.contains(&0), "corners transparent");
+        assert!(alphas.contains(&255), "frame opaque");
+        assert!(
+            alphas.iter().any(|a| *a > 0 && *a < 255),
+            "translucent glow"
+        );
+        for p in &s.px {
+            let a = p >> 24;
+            assert!((p >> 16 & 0xff) <= a && (p >> 8 & 0xff) <= a && (p & 0xff) <= a);
+        }
+    }
 
     #[test]
     fn emblem_has_alpha_layers() {

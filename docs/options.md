@@ -8,8 +8,10 @@ The option syntax matches alock (`-module type:opt=val,flag`):
 | `-bg` | `blank[:color=C]` |
 | | `image:file=F[,fill\|scale\|center\|tiled][,color=C][,shade=0-99]`; `fill` (crop to cover) is the default; each monitor is laid out separately |
 | | `console[:palette=amber\|blue,cycle=SECS,fps=N,title=TEXT]` |
+| | `matrix[:color=C,fps=N,speed=N,density=0-100]`: green terminal rain; defaults `#00ff41`, 30 fps, speed 1, density 75 |
 | `-cursor` | `image:file=F[,size=PX][,hotx=N,hoty=N]`: any PNG/JPEG, alpha kept, hotspot defaults to the center |
 | | `emblem[:size=PX,color=C,ring=C,pulse]`: built-in compass-star emblem with a translucent glow |
+| | `terminal[:size=PX,color=C,blink\|steady]`: built-in green terminal-window cursor with a blinking block prompt (alias `console`; default size 48, `#00ff41`, blinking) |
 | | `blank` |
 | `-input` | `frame[:width=N,input=C,check=C,error=C]` (default) or `none` |
 | `-demo SECS` | exits by itself and prints frame timing; for previewing themes, **never for locking** |

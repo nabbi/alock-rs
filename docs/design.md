@@ -47,8 +47,8 @@ ways out are a successful authentication and losing the X server:
 
 ## Themes
 
-Each `-bg` type is a theme in `src/theme/`: `plain.rs` (`blank`, `image`)
-and `console.rs`. A theme implements the `Theme` trait in
+Each `-bg` type is a theme in `src/theme/`: `plain.rs` (`blank`, `image`),
+`console.rs` and `matrix.rs`. A theme implements the `Theme` trait in
 `src/theme/mod.rs`: draw the scene, advance its animation and report the
 damaged areas, draw the auth feedback, and optionally react to clicks.
 Themes never see key presses. To add one, write `src/theme/NAME.rs` and add

@@ -24,6 +24,11 @@ pub enum CursorCfg {
         ring: u32,
         pulse: bool,
     },
+    Terminal {
+        size: u32,
+        color: u32,
+        blink: bool,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -63,6 +68,7 @@ usage: alock-rs [-auth TYPE] [-bg TYPE] [-cursor TYPE] [-input TYPE] [-demo SECS
 {bg}  -cursor blank
   -cursor image:file=F[,size=PX][,hotx=N,hoty=N]
   -cursor emblem[:size=PX,color=C,ring=C,pulse]
+  -cursor terminal[:size=PX,color=C,blink|steady]
   -input frame[:width=N,input=C,check=C,error=C] | none
   -demo SECS    exit by itself after SECS and print frame timing
                 (theme preview; never use for locking)
@@ -70,7 +76,8 @@ usage: alock-rs [-auth TYPE] [-bg TYPE] [-cursor TYPE] [-input TYPE] [-demo SECS
 
 colors: #rgb, #rrggbb, or black white gray red green blue yellow orange
 console: click blocks/bars to flip them, CONDITION cycles green/yellow/red,
-         tabs switch screens, long press anywhere toggles red alert"
+         tabs switch screens, long press anywhere toggles red alert
+matrix: green terminal rain, click to send a bright ring through nearby columns"
     )
 }
 
@@ -226,8 +233,21 @@ fn parse_cursor(spec: &str) -> Result<CursorCfg, String> {
                 pulse,
             })
         }
+        "terminal" | "console" => {
+            let (mut size, mut color, mut blink) = (48, 0x00ff41, true);
+            for (k, v) in opts {
+                match k {
+                    "size" => size = num::<u32>(k, v)?.clamp(16, 512),
+                    "color" => color = parse_color(need(k, v)?)?,
+                    "blink" => blink = true,
+                    "steady" => blink = false,
+                    _ => return Err(format!("-cursor terminal: unknown option {k}")),
+                }
+            }
+            Ok(CursorCfg::Terminal { size, color, blink })
+        }
         _ => Err(format!(
-            "-cursor: unknown type {name} (blank, image, emblem)"
+            "-cursor: unknown type {name} (blank, image, emblem, terminal)"
         )),
     }
 }
@@ -281,6 +301,24 @@ mod tests {
         ]);
         assert!(matches!(c.auth, AuthCfg::Pam { service: None }));
         assert!(matches!(c.cursor, CursorCfg::Image { ref file, .. } if file == "/x/larry.png"));
+        let c = run(&["-cursor", "terminal:size=64,color=green,steady"]);
+        assert!(matches!(
+            c.cursor,
+            CursorCfg::Terminal {
+                size: 64,
+                color: 0x00ff00,
+                blink: false
+            }
+        ));
+        let c = run(&["-cursor", "console"]);
+        assert!(matches!(
+            c.cursor,
+            CursorCfg::Terminal {
+                size: 48,
+                color: 0x00ff41,
+                blink: true
+            }
+        ));
     }
 
     #[test]
@@ -296,6 +334,7 @@ mod tests {
         assert!(parse(&["-bg".into(), "image".into()]).is_err());
         assert!(parse(&["-bg".into(), "console:palette=pink".into()]).is_err());
         assert!(parse(&["-bg".into(), "console:fps=30,palette=blue".into()]).is_ok());
+        assert!(parse(&["-bg".into(), "matrix:fps=24,density=80".into()]).is_ok());
         assert!(parse(&["-auth".into(), "passwd".into()]).is_err());
     }
 }

@@ -286,18 +286,23 @@ impl Canvas {
         }
     }
 
+    /// Draw one 5x7 glyph mask scaled by (sx, sy).
+    pub fn glyph(&mut self, x: i32, y: i32, rows: &[u8; 7], sx: i32, sy: i32, c: u32) {
+        for (ry, bits) in rows.iter().enumerate() {
+            for col in 0..5 {
+                if bits & (0x10 >> col) != 0 {
+                    self.fill_rect(Rect::new(x + col * sx, y + ry as i32 * sy, sx, sy), c);
+                }
+            }
+        }
+    }
+
     /// Draw text with the built-in 5x7 font scaled by (sx, sy). Returns width.
     pub fn text(&mut self, x: i32, y: i32, s: &str, sx: i32, sy: i32, c: u32) -> i32 {
         let mut cx = x;
         for ch in s.chars() {
             if let Some(rows) = font::glyph(ch) {
-                for (ry, bits) in rows.iter().enumerate() {
-                    for col in 0..5 {
-                        if bits & (0x10 >> col) != 0 {
-                            self.fill_rect(Rect::new(cx + col * sx, y + ry as i32 * sy, sx, sy), c);
-                        }
-                    }
-                }
+                self.glyph(cx, y, &rows, sx, sy, c);
             }
             cx += 6 * sx;
         }

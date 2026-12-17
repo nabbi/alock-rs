@@ -11,6 +11,7 @@
 //! reports as damaged.
 
 pub mod console;
+pub mod matrix;
 pub mod plain;
 
 use crate::args::FrameCfg;
@@ -84,6 +85,11 @@ pub const REGISTRY: &[Entry] = &[
         name: "console",
         usage: "console[:palette=amber|blue,cycle=SECS,fps=N,title=TEXT]",
         parse: console::parse,
+    },
+    Entry {
+        name: "matrix",
+        usage: "matrix[:color=C,fps=N,speed=N,density=0-100]",
+        parse: matrix::parse,
     },
 ];
 

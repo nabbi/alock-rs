@@ -222,6 +222,7 @@ fn load_cursor(cfg: CursorCfg) -> CursorSet {
             ring,
             pulse,
         } => cursor::emblem(size, star, ring, pulse),
+        CursorCfg::Terminal { size, color, blink } => cursor::terminal(size, color, blink),
     })
     .unwrap_or_else(|_| {
         eprintln!("alock-rs: loading the cursor panicked; using the built-in cursor");
@@ -672,6 +673,9 @@ impl Locker {
                                 Key::Char(ch) => {
                                     if password.len() + ch.len_utf8() <= MAX_PASSWORD {
                                         password.push(ch);
+                                    }
+                                    if password.eq_ignore_ascii_case("morpheus") {
+                                        self.ui.morpheus = self.ui.morpheus.wrapping_add(1);
                                     }
                                     self.ui.phase = Phase::Typing;
                                 }

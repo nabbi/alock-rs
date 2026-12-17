@@ -16,6 +16,10 @@ pub struct Ui {
     pub message: Option<String>,
     /// Bumped on every accepted key, drives the console flash.
     pub keypresses: u64,
+    /// Bumped when the typed password is exactly "morpheus". Purely a
+    /// cosmetic trigger for the Matrix easter egg; the password itself is
+    /// never exposed to themes.
+    pub morpheus: u64,
     pub denied_until: u64,
     /// Caps Lock is on, so the theme can warn before a password is rejected.
     pub caps: bool,
@@ -28,6 +32,7 @@ impl Ui {
             phase: Phase::Idle,
             message: None,
             keypresses: 0,
+            morpheus: 0,
             denied_until: 0,
             caps: false,
         }

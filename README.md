@@ -14,6 +14,9 @@ xss-lock -- alock-rs -bg image:file=$HOME/.images/lock -cursor image:file=$HOME/
 # the console theme with the emblem cursor
 xss-lock -- alock-rs -bg console -cursor emblem:pulse
 
+# green terminal rain with its matching blinking terminal cursor
+alock-rs -bg matrix -cursor terminal
+
 # preview a theme safely (exits by itself after 20 s)
 alock-rs -bg console:palette=blue -cursor emblem:size=64 -demo 20
 ```
@@ -27,6 +30,7 @@ the only ways out are a successful authentication and losing the X server.
 
 - [Options](docs/options.md): `-auth`, `-bg`, `-cursor`, `-input`, colors and keys
 - [Console theme](docs/console.md): what it shows and what you can click
+- [Matrix theme](docs/matrix.md): green terminal rain, options and the font note
 - [Design](docs/design.md): the NVIDIA bleed-through, staying locked, writing a theme
 - [Coming from alock](docs/alock.md): what was not carried over
 - [Limitations](docs/limitations.md)
