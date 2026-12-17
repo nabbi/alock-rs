@@ -9,7 +9,7 @@
 use super::{Env, Opts, Spec, Theme, need, num};
 use crate::args::parse_color;
 use crate::font;
-use crate::render::{Canvas, Rect, hash2, mix, rgb, scale, sd_segment, text_width, unit};
+use crate::render::{Canvas, Rect, hash2, mix, rgb, scale, text_width, unit};
 use crate::ui::{Phase, Ui};
 
 const BLACK: u32 = 0xff00_0000;
@@ -18,103 +18,6 @@ const DEFAULT_GREEN: u32 = 0x00ff41;
 const DENIED: u32 = 0xffff_3b30;
 const CAUTION: u32 = 0xffff_cc33;
 const PULSE_MS: u64 = 700;
-const RABBIT_MS: u64 = 3600;
-const RABBIT_W: i32 = 48;
-const RABBIT_H: i32 = 32;
-
-fn rabbit_ellipse(px: f32, py: f32, cx: f32, cy: f32, rx: f32, ry: f32, deg: f32) -> f32 {
-    let a = deg.to_radians();
-    let (s, c) = (a.sin(), a.cos());
-    let dx = px - cx;
-    let dy = py - cy;
-    let x = dx * c + dy * s;
-    let y = -dx * s + dy * c;
-    let k0 = ((x / rx).powi(2) + (y / ry).powi(2)).sqrt();
-    let k1 = ((x / (rx * rx)).powi(2) + (y / (ry * ry)).powi(2)).sqrt();
-    if k1 <= 1e-6 {
-        -rx.min(ry)
-    } else {
-        k0 * (k0 - 1.0) / k1
-    }
-}
-
-fn rabbit_capsule(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32, r: f32) -> f32 {
-    sd_segment(px, py, ax, ay, bx, by) - r
-}
-
-// A leaping white rabbit in profile, built from anti-aliased signed-distance
-// shapes: long swept-back ears with cut-out inner lines, an almond eye, a
-// pointed muzzle, haunch, tail and two alternating running leg poses. This is
-// a stylised take on the white-rabbit tattoo from the film.
-fn rabbit_sd(px: f32, py: f32, frame: usize) -> f32 {
-    let mut d = rabbit_ellipse(px, py, 21.5, 19.2, 11.2, 6.1, -7.0)
-        .min(rabbit_ellipse(px, py, 16.8, 20.4, 7.6, 5.8, -4.0))
-        .min(rabbit_ellipse(px, py, 29.8, 17.2, 6.8, 5.4, 16.0))
-        .min(rabbit_ellipse(px, py, 36.0, 11.8, 5.8, 4.9, 7.0))
-        .min(rabbit_ellipse(px, py, 41.2, 13.1, 2.7, 1.75, 14.0))
-        .min(rabbit_ellipse(px, py, 9.2, 14.4, 2.6, 2.3, -12.0))
-        .min(rabbit_ellipse(px, py, 30.4, 4.7, 1.55, 6.2, -31.0))
-        .min(rabbit_ellipse(px, py, 25.8, 5.9, 1.38, 5.4, -55.0));
-    if frame == 0 {
-        d = d
-            .min(rabbit_capsule(px, py, 17.5, 21.5, 10.8, 26.8, 2.25))
-            .min(rabbit_capsule(px, py, 10.8, 26.8, 3.6, 27.8, 1.25))
-            .min(rabbit_capsule(px, py, 31.0, 20.0, 37.6, 24.0, 1.55))
-            .min(rabbit_capsule(px, py, 37.6, 24.0, 43.6, 25.3, 1.0))
-            .min(rabbit_capsule(px, py, 30.0, 21.0, 35.5, 26.8, 1.35))
-            .min(rabbit_capsule(px, py, 35.5, 26.8, 39.6, 28.2, 0.9));
-    } else {
-        d = d
-            .min(rabbit_capsule(px, py, 17.5, 21.5, 13.1, 27.1, 2.15))
-            .min(rabbit_capsule(px, py, 13.1, 27.1, 7.0, 28.6, 1.2))
-            .min(rabbit_capsule(px, py, 31.0, 20.0, 37.5, 22.9, 1.55))
-            .min(rabbit_capsule(px, py, 37.5, 22.9, 43.0, 23.6, 1.0))
-            .min(rabbit_capsule(px, py, 30.0, 21.0, 35.0, 25.9, 1.35))
-            .min(rabbit_capsule(px, py, 35.0, 25.9, 38.9, 27.6, 0.9));
-    }
-    // inner ear cuts, eye and nostril
-    d = d
-        .max(-rabbit_ellipse(px, py, 30.7, 5.1, 0.55, 4.25, -31.0))
-        .max(-rabbit_ellipse(px, py, 26.1, 6.3, 0.45, 3.65, -55.0))
-        .max(-rabbit_ellipse(px, py, 37.6, 10.7, 1.05, 0.62, -10.0))
-        .max(-rabbit_ellipse(px, py, 42.5, 12.6, 0.32, 0.24, 0.0));
-    d
-}
-
-fn rabbit_pose(mon: Rect, elapsed: u64) -> (i32, i32, i32, usize) {
-    let cell = (mon.h.max(1) / 160).clamp(3, 10);
-    let w = RABBIT_W * cell;
-    let h = RABBIT_H * cell;
-    let p = (elapsed.min(RABBIT_MS) as f32 / RABBIT_MS as f32).clamp(0.0, 1.0);
-    let x = mon.x - w / 2 + (p * (mon.w + w) as f32) as i32;
-    let hop =
-        ((elapsed as f32 / 360.0 * std::f32::consts::TAU).sin().abs() * 3.0 * cell as f32) as i32;
-    let ground = mon.y + mon.h * 72 / 100;
-    let y = ground - h - hop;
-    let frame = ((elapsed / 120) % 2) as usize;
-    (x, y, cell, frame)
-}
-
-fn rabbit_bounds(mon: Rect, elapsed: u64) -> Rect {
-    let (x, y, cell, _) = rabbit_pose(mon, elapsed);
-    Rect::new(x, y, RABBIT_W * cell, RABBIT_H * cell).intersect(&mon)
-}
-
-fn draw_rabbit(c: &mut Canvas, mon: Rect, elapsed: u64) {
-    let (x, y, cell, frame) = rabbit_pose(mon, elapsed);
-    let bbox = Rect::new(x, y, RABBIT_W * cell, RABBIT_H * cell).intersect(&mon);
-    if bbox.is_empty() {
-        return;
-    }
-    let cell_f = cell as f32;
-    let xf = x as f32;
-    let yf = y as f32;
-    c.fill_sdf(bbox, WHITE, |sx, sy| {
-        let ux = (sx - xf) / cell_f;
-        let uy = (sy - yf) / cell_f;
-        rabbit_sd(ux, uy, frame) * cell_f
-    });
-}
 
 const KANA: &[char] = &[
     'ｦ', 'ｱ', 'ｲ', 'ｳ', 'ｴ', 'ｵ', 'ｶ', 'ｷ', 'ｸ', 'ｹ', 'ｺ', 'ｻ', 'ｼ', 'ｽ', 'ｾ', 'ｿ', 'ﾀ', 'ﾂ', 'ﾃ',
@@ -587,8 +490,6 @@ pub struct Matrix {
     last_pulse: Option<(i32, i32, u64)>,
     auth_shown: u64,
     last_keys: u64,
-    last_morpheus: u64,
-    rabbit_start: Option<u64>,
     pulse: Option<Pulse>,
     press: Option<(i32, i32, u64)>,
 }
@@ -609,8 +510,6 @@ impl Matrix {
             last_pulse: None,
             auth_shown: u64::MAX,
             last_keys: 0,
-            last_morpheus: 0,
-            rabbit_start: None,
             pulse: None,
             press: None,
         }
@@ -618,21 +517,6 @@ impl Matrix {
 
     pub fn frame_ms(&self) -> u64 {
         1000 / self.opts.fps.max(1) as u64
-    }
-
-    fn start_rabbit(&mut self, c: &mut Canvas, t: u64, dmg: &mut Vec<Rect>) {
-        self.rabbit_start = Some(t);
-        self.pulse = None;
-        self.last_frame = t;
-        self.last_t = Some(t);
-        self.auth_shown = u64::MAX;
-        for p in &self.panels {
-            c.fill_rect(p.mon, BLACK);
-        }
-        for p in &self.panels {
-            draw_rabbit(c, p.mon, 0);
-            dmg.push(p.mon);
-        }
     }
 }
 
@@ -658,50 +542,7 @@ impl Theme for Matrix {
         if self.pulse.is_some_and(|p| t >= p.t0 + PULSE_MS) {
             self.pulse = None;
         }
-        if ui.morpheus != self.last_morpheus {
-            self.last_morpheus = ui.morpheus;
-            self.start_rabbit(c, t, dmg);
-        }
         let fm = self.frame_ms();
-        if let Some(start) = self.rabbit_start {
-            let elapsed = t.saturating_sub(start);
-            if elapsed >= RABBIT_MS {
-                self.rabbit_start = None;
-                let now_pulse = self.pulse.map(|p| (p.x, p.y, p.t0));
-                for p in &mut self.panels {
-                    p.draw_all(c, t, now_pulse);
-                    dmg.push(p.mon);
-                }
-                self.last_frame = t;
-                self.last_t = Some(t);
-                self.last_pulse = now_pulse;
-                self.auth_shown = u64::MAX;
-                self.last_keys = ui.keypresses;
-                return Some(t + fm);
-            }
-            let prev_t = self.last_t.unwrap_or(start);
-            if t != prev_t {
-                let prev_elapsed = prev_t.saturating_sub(start);
-                for p in &self.panels {
-                    let old = rabbit_bounds(p.mon, prev_elapsed);
-                    if !old.is_empty() {
-                        c.fill_rect(old, BLACK);
-                        dmg.push(old);
-                    }
-                }
-                for p in &self.panels {
-                    draw_rabbit(c, p.mon, elapsed);
-                    let new = rabbit_bounds(p.mon, elapsed);
-                    if !new.is_empty() {
-                        dmg.push(new);
-                    }
-                }
-                self.last_t = Some(t);
-                self.last_frame = t;
-            }
-            self.last_keys = ui.keypresses;
-            return Some(t + fm.clamp(1, 33));
-        }
         let now_pulse = self.pulse.map(|p| (p.x, p.y, p.t0));
         let frame = t + 1 >= self.last_frame + fm;
         if frame {
@@ -745,7 +586,7 @@ impl Theme for Matrix {
     }
 
     fn overlay(&self, c: &mut Canvas, t: u64, ui: &Ui) {
-        if self.rabbit_start.is_some() || ui.keypresses == 0 {
+        if ui.keypresses == 0 {
             return;
         }
         let clip = c.clip();
@@ -898,50 +739,6 @@ mod tests {
         m.tick(&mut c, 240 + PULSE_MS, &ui, &mut d);
         assert!(m.pulse.is_none());
     }
-
-    #[test]
-    fn morpheus_rabbit_blanks_screen_and_resumes() {
-        let mon = Rect::new(0, 0, 640, 400);
-        let opts = MatrixOpts {
-            density: 100,
-            ..MatrixOpts::default()
-        };
-        let mut m = Matrix::new(opts, &[mon], 9);
-        let mut c = Canvas::new(mon, BLACK);
-        let mut ui = Ui::new();
-        m.draw_all(&mut c, 0, &ui);
-
-        ui.keypresses = 8;
-        ui.len = 8;
-        ui.phase = Phase::Typing;
-        ui.morpheus = 1;
-        let mut d = Vec::new();
-        m.tick(&mut c, 100, &ui, &mut d);
-        assert!(m.rabbit_start.is_some());
-        assert!(rabbit_bounds(mon, 500).w >= 100, "rabbit is larger");
-        let lit = c.px.iter().filter(|&&px| px != BLACK).count();
-        assert!(lit > 0, "rabbit is visible");
-        assert!(c.px.iter().all(|&px| {
-            px == BLACK
-                || ((px >> 16 & 0xff) == (px >> 8 & 0xff) && (px >> 8 & 0xff) == (px & 0xff))
-        }));
-
-        // the auth terminal stays hidden while the rabbit runs
-        let ar = m.panels[0].auth_r;
-        let mut o = Canvas::new(ar, BLACK);
-        m.overlay(&mut o, 200, &ui);
-        assert!(o.px.iter().all(|&px| px == BLACK));
-
-        m.tick(&mut c, 600, &ui, &mut d);
-        assert!(!d.is_empty());
-        m.tick(&mut c, 100 + RABBIT_MS, &ui, &mut d);
-        assert!(m.rabbit_start.is_none());
-        assert!(c.px.iter().any(|&px| px != BLACK && px != WHITE));
-
-        let mut o = Canvas::new(ar, BLACK);
-        m.overlay(&mut o, 100 + RABBIT_MS, &ui);
-        assert!(o.px.iter().any(|&px| px != BLACK));
-    }
 }
 
 #[cfg(test)]
@@ -990,9 +787,6 @@ mod fuzz {
                         ui.len = (r >> 44) as usize % 300;
                         ui.phase = [Phase::Idle, Phase::Typing, Phase::Checking, Phase::Denied]
                             [(r >> 52) as usize % 4];
-                        if r >> 58 & 3 == 0 {
-                            ui.morpheus += 1;
-                        }
                         ui.denied_until = t + 500;
                         ui.message = (r >> 56 & 1 == 1).then(|| "Place your finger ".repeat(40));
                         ui.caps = r >> 57 & 1 == 1;

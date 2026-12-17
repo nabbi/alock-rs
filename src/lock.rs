@@ -674,9 +674,6 @@ impl Locker {
                                     if password.len() + ch.len_utf8() <= MAX_PASSWORD {
                                         password.push(ch);
                                     }
-                                    if password.eq_ignore_ascii_case("morpheus") {
-                                        self.ui.morpheus = self.ui.morpheus.wrapping_add(1);
-                                    }
                                     self.ui.phase = Phase::Typing;
                                 }
                                 Key::Backspace => {

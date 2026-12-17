@@ -25,12 +25,7 @@ Clicking sends a short bright ring through the columns near the pointer. The
 auth panel shows the usual state: `ENTER ACCESS CODE`, masked input blocks,
 `VERIFYING`, `ACCESS DENIED`, Caps Lock warning and PAM messages. The terminal
 stays hidden while the lock screen is idle and appears on the first key press.
-
-Typing `morpheus` triggers a cosmetic easter egg: the rain goes blank and a
-white rabbit runs across the screen, then the normal Matrix lock returns.
-Authentication is unaffected—the word is still passed to the auth module like
-any other password. Typing, clicks and pulses are cosmetic and never change
-authentication.
+Typing, clicks and pulses are cosmetic and never change authentication.
 
 ## The font
 
