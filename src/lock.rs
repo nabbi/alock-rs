@@ -657,6 +657,12 @@ impl Locker {
                             let Some(key) = keymap.lookup(e.detail, u16::from(e.state)) else {
                                 continue;
                             };
+                            if self.ui.denied(t) {
+                                // DENIED_MS is a delay, not just a colour:
+                                // drop input until it expires, or a failed
+                                // attempt can be followed immediately by the next
+                                continue;
+                            }
                             if self.ui.phase == Phase::Checking {
                                 // Escape gives up on a slow or stuck module
                                 if key == Key::Escape {
