@@ -97,12 +97,19 @@ pub fn run(cfg: Config) -> Result<(), Box<dyn Error>> {
         },
     );
 
-    // Hear about screen size / monitor changes (to keep covering all of it)
-    // and about other windows being mapped or restacked (to stay on top).
+    // Hear about screen size / monitor changes (to keep covering all of it),
+    // about other windows being mapped or restacked (to stay on top), and about
+    // input events delivered to the root when grabbed before mapping.
+    let root_mask = EventMask::STRUCTURE_NOTIFY
+        | EventMask::SUBSTRUCTURE_NOTIFY
+        | EventMask::KEY_PRESS
+        | EventMask::KEY_RELEASE
+        | EventMask::BUTTON_PRESS
+        | EventMask::BUTTON_RELEASE
+        | EventMask::POINTER_MOTION;
     conn.change_window_attributes(
         screen.root,
-        &ChangeWindowAttributesAux::new()
-            .event_mask(EventMask::STRUCTURE_NOTIFY | EventMask::SUBSTRUCTURE_NOTIFY),
+        &ChangeWindowAttributesAux::new().event_mask(root_mask),
     )?;
     if conn
         .extension_information(randr::X11_EXTENSION_NAME)?
@@ -188,15 +195,21 @@ pub fn run(cfg: Config) -> Result<(), Box<dyn Error>> {
     let t = lk.now();
     lk.theme.draw_all(&mut lk.scene, t, &lk.ui);
 
-    lk.conn.map_window(win)?;
-    lk.conn
-        .configure_window(win, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE))?;
-    lk.conn.flush()?;
-    if let Err(e) = grab(&lk.conn, win, blank) {
+    // Grab both devices on root before mapping the lock window. The window is
+    // never mapped until the grabs are held, so input cannot reach the desktop
+    // while the locker is starting.
+    if let Err(e) = grab_root(&lk.conn, screen.root, blank) {
+        let _ = lk.conn.ungrab_keyboard(x11rb::CURRENT_TIME);
+        let _ = lk.conn.ungrab_pointer(x11rb::CURRENT_TIME);
         let _ = lk.conn.destroy_window(win);
         let _ = lk.conn.flush();
         return Err(e);
     }
+
+    lk.conn.map_window(win)?;
+    lk.conn
+        .configure_window(win, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE))?;
+    lk.conn.flush()?;
     if let Ok(p) = lk.conn.query_pointer(screen.root)?.reply() {
         lk.ptr = (p.root_x as i32, p.root_y as i32);
         lk.ui.caps = p.mask.contains(KeyButMask::LOCK);
@@ -316,7 +329,14 @@ fn blank_cursor(conn: &RustConnection, root: Window) -> Result<Cursor, Box<dyn E
 /// Retry for ten seconds: the hotkey daemon or a menu may still hold a grab.
 /// Without both grabs the screen cannot be locked, so this is the one
 /// startup failure that has no fallback.
-fn grab(conn: &RustConnection, win: Window, cursor: Cursor) -> Result<(), Box<dyn Error>> {
+///
+/// Both grabs are taken on `root` rather than on the lock window: a grab on
+/// an unmapped window returns `NOT_VIEWABLE`, and grabbing `root` before the
+/// window is mapped means no input can reach the desktop while the locker is
+/// starting. `root` is never unmapped by the locker, so the grabs also survive
+/// any later cover recreation. With `owner_events = false` the events are
+/// delivered to `root` itself.
+fn grab_root(conn: &RustConnection, root: Window, cursor: Cursor) -> Result<(), Box<dyn Error>> {
     let mut kbd = false;
     let mut ptr = false;
     for _ in 0..1000 {
@@ -324,7 +344,7 @@ fn grab(conn: &RustConnection, win: Window, cursor: Cursor) -> Result<(), Box<dy
             kbd = conn
                 .grab_keyboard(
                     false,
-                    win,
+                    root,
                     x11rb::CURRENT_TIME,
                     GrabMode::ASYNC,
                     GrabMode::ASYNC,
@@ -339,11 +359,11 @@ fn grab(conn: &RustConnection, win: Window, cursor: Cursor) -> Result<(), Box<dy
             ptr = conn
                 .grab_pointer(
                     false,
-                    win,
+                    root,
                     mask,
                     GrabMode::ASYNC,
                     GrabMode::ASYNC,
-                    win,
+                    root,
                     cursor,
                     x11rb::CURRENT_TIME,
                 )?
