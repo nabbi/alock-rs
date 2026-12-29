@@ -792,6 +792,16 @@ impl Locker {
                                     }
                                 }
                                 Key::Enter => {
+                                    // a cooldown from earlier failures blocks
+                                    // new attempts; the countdown stays visible
+                                    if session.is_none() && t < self.ui.wait_until {
+                                        if let Some(m) = self.ui.wait_message(t) {
+                                            self.ui.message = Some(m);
+                                            message_at = t;
+                                        }
+                                        self.ui_changed();
+                                        continue;
+                                    }
                                     let sent = if let Some(s) = session.as_mut() {
                                         s.answer(password.as_bytes())
                                     } else {
@@ -857,9 +867,14 @@ impl Locker {
                                 s.cancel();
                             }
                             password.zeroize();
+                            self.ui.record_failure(t);
                             self.ui.phase = Phase::Denied;
                             self.ui.denied_until = t + DENIED_MS;
                             self.ui.len = 0;
+                            if let Some(m) = self.ui.wait_message(t) {
+                                self.ui.message = Some(m);
+                                message_at = t;
+                            }
                         }
                         AuthEvent::Message(m) => {
                             self.ui.message = Some(m);
@@ -883,6 +898,7 @@ impl Locker {
                         s.cancel();
                     }
                     password.zeroize();
+                    self.ui.record_failure(t);
                     self.ui.len = 0;
                     self.ui.phase = Phase::Denied;
                     self.ui.denied_until = t + DENIED_MS;
@@ -899,6 +915,15 @@ impl Locker {
                 }
                 if self.ui.phase == Phase::Denied && t >= self.ui.denied_until {
                     self.ui.phase = Phase::Idle;
+                    self.ui_changed();
+                }
+                // keep the cooldown countdown fresh while it runs
+                if session.is_none()
+                    && !self.ui.denied(t)
+                    && let Some(m) = self.ui.cooldown_tick(t)
+                {
+                    self.ui.message = Some(m);
+                    message_at = t;
                     self.ui_changed();
                 }
                 // a prompt stays up for as long as the helper waits for its answer

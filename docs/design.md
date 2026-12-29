@@ -52,6 +52,26 @@ ways out are a successful authentication and losing the X server:
 - Core dumps and ptrace by other processes are disabled, and the password
   buffers are locked out of swap and wiped after use.
 
+## Brute-force throttling
+
+Repeated wrong passwords are slowed down at the keyboard, with no
+configuration (`src/ui.rs` holds the schedule):
+
+- Failures 1-4 only get the usual 2.5 s denied feedback.
+- From the 5th failure on, the next attempt is delayed: 10 s, doubled per
+  further failure, up to 10 minutes -- the limit pam_faillock uses by
+  default. The countdown stays on screen and blocks Enter until it runs out.
+- From the 12th failure on the doubling has reached that cap, and a rolling
+  window takes over: at most 3 failures per hour. The next attempt waits
+  until the oldest of the last three leaves the hour.
+
+The counters live in the locker process only, so a power off -- or any way
+of ending the X session, which unlocks the screen anyway -- clears them.
+This throttles whoever sits in front of the screen; it does not replace
+pam_faillock(8), which counts attempts from every door and survives
+reboots. Timed-out attempts count as failures; an attempt abandoned with
+Esc does not.
+
 ## Themes
 
 Each `-bg` type is a theme in `src/theme/`: `plain.rs` (`blank`, `image`),
