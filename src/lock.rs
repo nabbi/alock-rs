@@ -8,7 +8,8 @@
 //! Once the screen is locked, the only ways out are a successful
 //! authentication and losing the X server. Bad images, a panicking theme, a
 //! dying auth helper or a changing monitor layout all degrade to a blank,
-//! still locked screen.
+//! still locked screen. X errors are logged, and a lost lock window is
+//! replaced.
 
 use crate::args::{AuthCfg, Config, CursorCfg, FrameCfg};
 use crate::auth::{self, AuthEvent, Authenticator, Session};
@@ -19,11 +20,14 @@ use crate::render::{Canvas, Rect};
 use crate::theme::{Env, Guarded, Spec, Theme};
 use crate::ui::{Phase, Ui};
 use std::error::Error;
+use std::io::ErrorKind;
 use std::os::fd::AsRawFd;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use x11rb::connection::{Connection, RequestConnection};
+use x11rb::cookie::VoidCookie;
+use x11rb::errors::{ConnectionError, ReplyOrIdError};
 use x11rb::protocol::Event;
 use x11rb::protocol::dpms::{self, ConnectionExt as _};
 use x11rb::protocol::randr::{self, ConnectionExt as _};
@@ -42,10 +46,13 @@ const AUTH_TIMEOUT_MS: u64 = 120_000;
 /// At most one re-raise per this long, so two clients that both insist on
 /// being on top cannot spin the X server.
 const RAISE_MS: u64 = 100;
+/// X errors go to stderr at most once per this long.
+const LOG_MS: u64 = 5_000;
 
 struct Locker {
     conn: RustConnection,
-    root: Window,
+    screen: Screen,
+    blank: Cursor,
     win: Window,
     full: Rect,
     monitors: Vec<Rect>,
@@ -64,6 +71,8 @@ struct Locker {
     ui: Ui,
     damage: Vec<Rect>,
     epoch: Instant,
+    /// When an X error was last logged.
+    logged_at: Option<u64>,
 }
 
 pub fn run(cfg: Config) -> Result<(), Box<dyn Error>> {
@@ -119,53 +128,18 @@ pub fn run(cfg: Config) -> Result<(), Box<dyn Error>> {
         )?;
     }
 
-    let win = conn.generate_id()?;
+    // Read before the grabs: failing here still leaves the desktop visible.
+    let keymap = Keymap::load(&conn)?;
     let blank = blank_cursor(&conn, screen.root)?;
-    conn.create_window(
-        screen.root_depth,
-        win,
-        screen.root,
-        0,
-        0,
-        screen.width_in_pixels,
-        screen.height_in_pixels,
-        0,
-        WindowClass::INPUT_OUTPUT,
-        screen.root_visual,
-        &CreateWindowAux::new()
-            .override_redirect(1)
-            .background_pixel(screen.black_pixel)
-            .event_mask(EventMask::EXPOSURE | EventMask::VISIBILITY_CHANGE)
-            .cursor(blank),
-    )?;
-    conn.change_property8(
-        PropMode::REPLACE,
-        win,
-        AtomEnum::WM_NAME,
-        AtomEnum::STRING,
-        b"alock-rs",
-    )?;
-    conn.change_property8(
-        PropMode::REPLACE,
-        win,
-        AtomEnum::WM_CLASS,
-        AtomEnum::STRING,
-        b"alock-rs\0alock-rs\0",
-    )?;
-    let bypass = conn
-        .intern_atom(false, b"_NET_WM_BYPASS_COMPOSITOR")?
-        .reply()?
-        .atom;
-    conn.change_property32(PropMode::REPLACE, win, bypass, AtomEnum::CARDINAL, &[1])?;
-    let gc = conn.generate_id()?;
-    conn.create_gc(gc, win, &CreateGCAux::new().graphics_exposures(0))?;
+    let (win, gc) = create_window(&conn, &screen, blank, full)?;
 
     let presenter = Presenter::new(&conn, win, gc, screen.root_depth, swap, full);
     let mut lk = Locker {
         scene: Canvas::new(full, BLACK),
         out: Canvas::new(full, BLACK),
         conn,
-        root: screen.root,
+        screen,
+        blank,
         win,
         full,
         monitors,
@@ -180,25 +154,28 @@ pub fn run(cfg: Config) -> Result<(), Box<dyn Error>> {
         ui: Ui::new(),
         damage: Vec::new(),
         epoch,
+        logged_at: None,
     };
     let t = lk.now();
     lk.theme.draw_all(&mut lk.scene, t, &lk.ui);
 
     // Grab before mapping: no input reaches the desktop once the lock window
     // shows. On failure the connection closes and takes any grab with it.
-    grab(&lk.conn, screen.root, blank)?;
+    grab(&lk.conn, lk.screen.root, blank)?;
     lk.conn.map_window(win)?;
     lk.conn
         .configure_window(win, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE))?;
     lk.conn.flush()?;
-    if let Ok(p) = lk.conn.query_pointer(screen.root)?.reply() {
+    if let Ok(cookie) = lk.conn.query_pointer(lk.screen.root)
+        && let Ok(p) = cookie.reply()
+    {
         lk.ptr = (p.root_x as i32, p.root_y as i32);
         lk.ui.caps = p.mask.contains(KeyButMask::LOCK);
     }
     lk.damage.push(full);
     // the layout may have changed between connecting and selecting events
     lk.relayout();
-    lk.event_loop(auth, cfg.demo_secs)
+    lk.event_loop(auth, keymap, cfg.demo_secs)
 }
 
 fn load_cursor(cfg: CursorCfg) -> CursorSet {
@@ -307,6 +284,73 @@ fn blank_cursor(conn: &RustConnection, root: Window) -> Result<Cursor, Box<dyn E
     Ok(cur)
 }
 
+/// The unmapped lock window, `full` in size, and the GC to draw on it with.
+fn create_window(
+    conn: &RustConnection,
+    screen: &Screen,
+    blank: Cursor,
+    full: Rect,
+) -> Result<(Window, Gcontext), ReplyOrIdError> {
+    let win = conn.generate_id()?;
+    conn.create_window(
+        screen.root_depth,
+        win,
+        screen.root,
+        0,
+        0,
+        full.w as u16,
+        full.h as u16,
+        0,
+        WindowClass::INPUT_OUTPUT,
+        screen.root_visual,
+        &CreateWindowAux::new()
+            .override_redirect(1)
+            .background_pixel(screen.black_pixel)
+            .event_mask(EventMask::EXPOSURE | EventMask::VISIBILITY_CHANGE)
+            .cursor(blank),
+    )?;
+    conn.change_property8(
+        PropMode::REPLACE,
+        win,
+        AtomEnum::WM_NAME,
+        AtomEnum::STRING,
+        b"alock-rs",
+    )?;
+    conn.change_property8(
+        PropMode::REPLACE,
+        win,
+        AtomEnum::WM_CLASS,
+        AtomEnum::STRING,
+        b"alock-rs\0alock-rs\0",
+    )?;
+    let bypass = conn
+        .intern_atom(false, b"_NET_WM_BYPASS_COMPOSITOR")?
+        .reply()?
+        .atom;
+    conn.change_property32(PropMode::REPLACE, win, bypass, AtomEnum::CARDINAL, &[1])?;
+    let gc = conn.generate_id()?;
+    conn.create_gc(gc, win, &CreateGCAux::new().graphics_exposures(0))?;
+    Ok((win, gc))
+}
+
+/// Whether the X server is gone, and the grabs with it. Any other error
+/// leaves the screen locked, so it must not end the locker.
+fn server_lost(e: &ReplyOrIdError) -> bool {
+    matches!(
+        e,
+        ReplyOrIdError::ConnectionError(ConnectionError::IoError(e)) if matches!(
+            e.kind(),
+            ErrorKind::NotConnected
+                | ErrorKind::ConnectionReset
+                | ErrorKind::ConnectionAborted
+                | ErrorKind::BrokenPipe
+                | ErrorKind::UnexpectedEof
+                | ErrorKind::WriteZero
+                | ErrorKind::TimedOut
+        )
+    )
+}
+
 /// Retry for ten seconds: the hotkey daemon or a menu may still hold a grab.
 /// Without both grabs the screen cannot be locked, so this is the one
 /// startup failure that has no fallback.
@@ -413,7 +457,7 @@ impl Locker {
 
     /// Compose the damaged areas and send them, unless the previous frame
     /// is still with the server; then the damage waits for the next call.
-    fn present(&mut self, t: u64) -> Result<(), Box<dyn Error>> {
+    fn present(&mut self, t: u64) -> Result<(), ConnectionError> {
         let start = self.now_us();
         if self.presenter.busy(start) {
             return Ok(());
@@ -456,7 +500,7 @@ impl Locker {
     fn relayout(&mut self) {
         let Some(geo) = self
             .conn
-            .get_geometry(self.root)
+            .get_geometry(self.screen.root)
             .ok()
             .and_then(|c| c.reply().ok())
         else {
@@ -466,7 +510,7 @@ impl Locker {
         if full.is_empty() {
             return;
         }
-        let mons = monitors(&self.conn, self.root, full);
+        let mons = monitors(&self.conn, self.screen.root, full);
         if full == self.full && mons == self.monitors {
             return;
         }
@@ -498,8 +542,39 @@ impl Locker {
             self.ptr.0.clamp(0, full.w - 1),
             self.ptr.1.clamp(0, full.h - 1),
         );
+        self.repaint();
+    }
+
+    /// Put a new window over a lost or broken one. The grabs are on `root`, so
+    /// input stays locked meanwhile.
+    fn replace_window(&mut self) -> Result<(), ReplyOrIdError> {
+        let (win, gc) = create_window(&self.conn, &self.screen, self.blank, self.full)?;
+        self.conn.map_window(win)?.check()?;
+        // either may be gone already
+        let _ = self
+            .conn
+            .destroy_window(self.win)
+            .map(VoidCookie::ignore_error);
+        let _ = self
+            .conn
+            .free_gc(self.presenter.gc())
+            .map(VoidCookie::ignore_error);
+        self.win = win;
+        self.presenter.retarget(win, gc);
+        self.repaint();
+        Ok(())
+    }
+
+    fn repaint(&mut self) {
         self.cursor_drawn = None;
-        self.damage = vec![full];
+        self.damage = vec![self.full];
+    }
+
+    fn log_x_error(&mut self, t: u64, e: &dyn std::fmt::Display) {
+        if self.logged_at.is_none_or(|l| t.saturating_sub(l) >= LOG_MS) {
+            self.logged_at = Some(t);
+            eprintln!("alock-rs: {e}; still locked");
+        }
     }
 
     fn set_caps(&mut self, on: bool) {
@@ -517,9 +592,9 @@ impl Locker {
     fn event_loop(
         mut self,
         auth: Authenticator,
+        mut keymap: Keymap,
         demo_secs: Option<u64>,
     ) -> Result<(), Box<dyn Error>> {
-        let mut keymap = Keymap::load(&self.conn)?;
         // Never grows past its capacity, so no unwiped copy is left behind
         // by a reallocation.
         let mut password = Zeroizing::new(String::with_capacity(MAX_PASSWORD + 1));
@@ -534,7 +609,9 @@ impl Locker {
         let mut message_at = 0u64;
         let has_dpms = self
             .conn
-            .extension_information(dpms::X11_EXTENSION_NAME)?
+            .extension_information(dpms::X11_EXTENSION_NAME)
+            .ok()
+            .flatten()
             .is_some();
         let mut screen_off = false;
         let mut dpms_checked = 0u64;
@@ -542,6 +619,9 @@ impl Locker {
         let mut relayout = false;
         let mut raise = false;
         let mut raised_at = 0u64;
+        // the lock window or its GC is gone; when a replacement was last tried
+        let mut lost = false;
+        let mut replaced_at = 0u64;
         // a key was released; read the modifier state once events are drained
         let mut caps_query = false;
         let (mut boot, mut mono) = (
@@ -554,7 +634,7 @@ impl Locker {
             // One iteration. Returns true once the screen may be unlocked.
             // A panic anywhere in here is caught below: the locker carries
             // on rather than exit, because exiting unlocks.
-            let step = catch_unwind(AssertUnwindSafe(|| -> Result<bool, Box<dyn Error>> {
+            let step = catch_unwind(AssertUnwindSafe(|| -> Result<bool, ReplyOrIdError> {
                 let t = self.now();
 
                 // a suspend shows up as boot time advancing while monotonic did not;
@@ -583,12 +663,21 @@ impl Locker {
                     relayout = false;
                     self.relayout();
                 }
+                // A failure is retried, but must not keep the password from
+                // being read below.
+                if lost && t.saturating_sub(replaced_at) >= RAISE_MS {
+                    replaced_at = t;
+                    match self.replace_window() {
+                        Ok(()) => lost = false,
+                        Err(e) => self.log_x_error(t, &e),
+                    }
+                }
                 // An event's state is the one from before it, so the press that
                 // toggles Caps Lock still shows the old state. Ask the server
                 // after a release instead.
                 if caps_query {
                     caps_query = false;
-                    let reply = self.conn.query_pointer(self.root)?.reply();
+                    let reply = self.conn.query_pointer(self.screen.root)?.reply();
                     if let Ok(p) = reply {
                         self.set_caps(p.mask.contains(KeyButMask::LOCK));
                     }
@@ -625,7 +714,9 @@ impl Locker {
                             raise = true;
                         }
                         // the screen was resized or monitors came and went
-                        Event::ConfigureNotify(e) if e.window == self.root => relayout = true,
+                        Event::ConfigureNotify(e) if e.window == self.screen.root => {
+                            relayout = true
+                        }
                         Event::RandrScreenChangeNotify(_) | Event::RandrNotify(_) => {
                             relayout = true;
                         }
@@ -731,6 +822,18 @@ impl Locker {
                             last_key = t;
                             self.ui_changed();
                         }
+                        Event::UnmapNotify(e) if e.window == self.win => lost = true,
+                        Event::DestroyNotify(e) if e.window == self.win => lost = true,
+                        Event::Error(e) => {
+                            self.log_x_error(t, &ReplyOrIdError::X11Error(e.clone()));
+                            if self.presenter.shm_seg() == Some(e.bad_value) {
+                                self.presenter.drop_shm(&self.conn);
+                                self.repaint();
+                            } else if e.bad_value == self.win || e.bad_value == self.presenter.gc()
+                            {
+                                lost = true;
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -745,10 +848,8 @@ impl Locker {
                             if let Some(s) = session.take() {
                                 s.cancel();
                             }
-                            self.conn.ungrab_keyboard(x11rb::CURRENT_TIME)?;
-                            self.conn.ungrab_pointer(x11rb::CURRENT_TIME)?;
-                            self.conn.destroy_window(self.win)?;
-                            self.conn.flush()?;
+                            // exiting closes the connection, which releases
+                            // the grabs and the window
                             return Ok(true);
                         }
                         AuthEvent::Done(Err(_)) => {
@@ -827,6 +928,9 @@ impl Locker {
                 if raise {
                     wake = wake.min(raised_at + RAISE_MS);
                 }
+                if lost {
+                    wake = wake.min(replaced_at + RAISE_MS);
+                }
                 if relayout || caps_query {
                     wake = t;
                 }
@@ -871,8 +975,14 @@ impl Locker {
             match step {
                 Ok(Ok(false)) => {}
                 Ok(Ok(true)) => return Ok(()),
-                // the X connection is gone, and the session with it
-                Ok(Err(e)) => return Err(e),
+                Ok(Err(e)) if server_lost(&e) => {
+                    return Err(format!("lost the X server: {e}").into());
+                }
+                Ok(Err(e)) => {
+                    self.log_x_error(self.now(), &e);
+                    self.repaint();
+                    std::thread::sleep(Duration::from_millis(100));
+                }
                 Err(_) => {
                     eprintln!("alock-rs: internal error (panic); still locked");
                     password.zeroize();
@@ -882,8 +992,7 @@ impl Locker {
                     }
                     self.scene.set_clip(None);
                     self.out.set_clip(None);
-                    self.cursor_drawn = None;
-                    self.damage = vec![self.full];
+                    self.repaint();
                     // don't spin if it keeps happening
                     std::thread::sleep(Duration::from_millis(100));
                 }

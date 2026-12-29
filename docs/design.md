@@ -36,6 +36,10 @@ ways out are a successful authentication and losing the X server:
 - Both grabs are taken on `root` before the lock window is mapped, so no
   input reaches the desktop once it shows. While another client holds a
   grab, the desktop stays visible rather than looking locked when it is not.
+- X errors are logged and the locker carries on. A lost lock window or GC is
+  replaced, which can show the desktop for a moment, but the grabs are on
+  `root` and hold throughout. A lost MIT-SHM segment falls back to
+  `PutImage`. Only losing the X server ends the locker.
 - A panic in a theme switches to a blank screen; a panic anywhere else in
   the event loop is caught and the loop carries on.
 - PAM runs in a helper process (`alock-rs --auth-helper`, started for each

@@ -15,6 +15,7 @@
 use crate::render::{Canvas, Rect};
 use std::error::Error;
 use x11rb::connection::{Connection, RequestConnection};
+use x11rb::errors::ConnectionError;
 use x11rb::protocol::shm::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{ConnectionExt as _, Gcontext, ImageFormat, Window};
 use x11rb::rust_connection::RustConnection;
@@ -153,6 +154,29 @@ impl Presenter {
         self.shm = Self::segment(conn, self.swap, full);
     }
 
+    /// Draw to another window from now on.
+    pub fn retarget(&mut self, win: Window, gc: Gcontext) {
+        self.win = win;
+        self.gc = gc;
+        self.in_flight = None;
+    }
+
+    pub fn gc(&self) -> Gcontext {
+        self.gc
+    }
+
+    pub fn shm_seg(&self) -> Option<shm::Seg> {
+        self.shm.as_ref().map(|s| s.seg)
+    }
+
+    /// The server refused the segment: go on with `PutImage`.
+    pub fn drop_shm(&mut self, conn: &RustConnection) {
+        if let Some(old) = self.shm.take() {
+            let _ = conn.shm_detach(old.seg).map(|c| c.ignore_error());
+        }
+        self.in_flight = None;
+    }
+
     pub fn uses_shm(&self) -> bool {
         self.shm.is_some()
     }
@@ -192,7 +216,7 @@ impl Presenter {
         frame: &Canvas,
         rects: &[Rect],
         now_us: u64,
-    ) -> Result<(), Box<dyn Error>> {
+    ) -> Result<(), ConnectionError> {
         let Some(swap) = self.swap else {
             return Ok(());
         };
