@@ -33,20 +33,9 @@ ways out are a successful authentication and losing the X server:
   cursor, with a warning on stderr. So is an unsupported visual: the screen
   is locked black. The one startup failure without a fallback is not
   getting the keyboard and pointer grabs within ten seconds.
-- Both grabs are taken on `root` before the lock window is mapped: the
-  server refuses a grab on an unmapped window with
-  `GrabStatus::NOT_VIEWABLE`, and `root` is always viewable, so no input
-  can reach the desktop while the locker is starting. With `owner_events`
-  set to false the events are reported to `root`, which selects the input
-  event mask on top of its existing structure-event selection. The grabs
-  stay on `root` for the whole lock.
-- While another client holds a grab, the lock window stays unmapped and the
-  locker keeps retrying: the desktop is visibly unlocked rather than
-  falsely appearing locked; the window is created with a black background,
-  so mapping it never flashes desktop contents. When the retries run out,
-  the never-mapped window is destroyed, after a best-effort ungrab of both
-  devices, and the locker exits: it never enters the event loop without
-  both grabs held.
+- Both grabs are taken on `root` before the lock window is mapped, so no
+  input reaches the desktop once it shows. While another client holds a
+  grab, the desktop stays visible rather than looking locked when it is not.
 - A panic in a theme switches to a blank screen; a panic anywhere else in
   the event loop is caught and the loop carries on.
 - PAM runs in a helper process (`alock-rs --auth-helper`, started for each
@@ -74,22 +63,3 @@ an entry to `REGISTRY`; option parsing and `-help` pick it up from there.
 XTEST, for scripted checks under `Xvfb`. For those runs,
 `cargo build --features test-auth` accepts `-auth test:password=X`; a
 normal build does not, debug or release.
-
-`examples/grabprobe.rs` verifies the grab protocol itself. Its `probe`
-subcommand asserts that grabs on an unmapped window are refused with
-`GrabStatus::NOT_VIEWABLE` while the same grabs on `root` succeed, and
-that XTEST-injected input is then delivered to `root` while a focused
-window receives none. Its `hold <MS>` subcommand holds both grabs on
-`root` for `<MS>` milliseconds, to simulate a competing client.
-
-`examples/sentinel.rs` maps a window, takes input focus and appends every
-input event it receives to a log file, so a check can prove that no input
-reaches a focused window while the locker holds its grabs on `root`.
-
-`scripts/check-lock-xvfb.sh` runs the end-to-end check with the locker:
-an unlocked control proves the sentinel sees input, then a competing grab
-plus the locker show that injected input never leaks while the grabs are
-contended and held, a wrong password keeps the locker running, the correct
-password unlocks it, and a hold longer than the retry budget makes the
-locker exit non-zero with "could not grab" on stderr. The `xvfb` CI job
-runs `grabprobe probe` and this script under `xvfb-run`.

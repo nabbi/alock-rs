@@ -97,19 +97,15 @@ pub fn run(cfg: Config) -> Result<(), Box<dyn Error>> {
         },
     );
 
-    // Hear about screen size / monitor changes (to keep covering all of it),
-    // about other windows being mapped or restacked (to stay on top), and about
-    // input events delivered to the root when grabbed before mapping.
-    let root_mask = EventMask::STRUCTURE_NOTIFY
-        | EventMask::SUBSTRUCTURE_NOTIFY
-        | EventMask::KEY_PRESS
-        | EventMask::KEY_RELEASE
-        | EventMask::BUTTON_PRESS
-        | EventMask::BUTTON_RELEASE
-        | EventMask::POINTER_MOTION;
+    // Hear about screen size / monitor changes (to keep covering all of it)
+    // and about other windows being mapped or restacked (to stay on top).
+    // No input events here: the grabs deliver those anyway, and only one
+    // client may select ButtonPress on root. With a window manager holding
+    // it, the server would refuse the whole mask.
     conn.change_window_attributes(
         screen.root,
-        &ChangeWindowAttributesAux::new().event_mask(root_mask),
+        &ChangeWindowAttributesAux::new()
+            .event_mask(EventMask::STRUCTURE_NOTIFY | EventMask::SUBSTRUCTURE_NOTIFY),
     )?;
     if conn
         .extension_information(randr::X11_EXTENSION_NAME)?
@@ -125,13 +121,6 @@ pub fn run(cfg: Config) -> Result<(), Box<dyn Error>> {
 
     let win = conn.generate_id()?;
     let blank = blank_cursor(&conn, screen.root)?;
-    let mask = EventMask::EXPOSURE
-        | EventMask::KEY_PRESS
-        | EventMask::KEY_RELEASE
-        | EventMask::VISIBILITY_CHANGE
-        | EventMask::BUTTON_PRESS
-        | EventMask::BUTTON_RELEASE
-        | EventMask::POINTER_MOTION;
     conn.create_window(
         screen.root_depth,
         win,
@@ -146,7 +135,7 @@ pub fn run(cfg: Config) -> Result<(), Box<dyn Error>> {
         &CreateWindowAux::new()
             .override_redirect(1)
             .background_pixel(screen.black_pixel)
-            .event_mask(mask)
+            .event_mask(EventMask::EXPOSURE | EventMask::VISIBILITY_CHANGE)
             .cursor(blank),
     )?;
     conn.change_property8(
@@ -195,17 +184,9 @@ pub fn run(cfg: Config) -> Result<(), Box<dyn Error>> {
     let t = lk.now();
     lk.theme.draw_all(&mut lk.scene, t, &lk.ui);
 
-    // Grab both devices on root before mapping the lock window. The window is
-    // never mapped until the grabs are held, so input cannot reach the desktop
-    // while the locker is starting.
-    if let Err(e) = grab_root(&lk.conn, screen.root, blank) {
-        let _ = lk.conn.ungrab_keyboard(x11rb::CURRENT_TIME);
-        let _ = lk.conn.ungrab_pointer(x11rb::CURRENT_TIME);
-        let _ = lk.conn.destroy_window(win);
-        let _ = lk.conn.flush();
-        return Err(e);
-    }
-
+    // Grab before mapping: no input reaches the desktop once the lock window
+    // shows. On failure the connection closes and takes any grab with it.
+    grab(&lk.conn, screen.root, blank)?;
     lk.conn.map_window(win)?;
     lk.conn
         .configure_window(win, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE))?;
@@ -330,13 +311,9 @@ fn blank_cursor(conn: &RustConnection, root: Window) -> Result<Cursor, Box<dyn E
 /// Without both grabs the screen cannot be locked, so this is the one
 /// startup failure that has no fallback.
 ///
-/// Both grabs are taken on `root` rather than on the lock window: a grab on
-/// an unmapped window returns `NOT_VIEWABLE`, and grabbing `root` before the
-/// window is mapped means no input can reach the desktop while the locker is
-/// starting. `root` is never unmapped by the locker, so the grabs also survive
-/// any later cover recreation. With `owner_events = false` the events are
-/// delivered to `root` itself.
-fn grab_root(conn: &RustConnection, root: Window, cursor: Cursor) -> Result<(), Box<dyn Error>> {
+/// The grabs are on `root` because a window that is not mapped yet cannot be
+/// grabbed.
+fn grab(conn: &RustConnection, root: Window, cursor: Cursor) -> Result<(), Box<dyn Error>> {
     let mut kbd = false;
     let mut ptr = false;
     for _ in 0..1000 {
