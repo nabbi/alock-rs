@@ -18,7 +18,8 @@ pub enum Phase {
 /// up to `THROTTLE_MAX_MS` -- the ten minutes pam_faillock uses by default.
 /// Once that cap is reached (`HARD_AFTER` failures), a rolling window takes
 /// over: once `MAX_PER_HOUR` failures sit in the last hour, the next attempt
-/// waits until the oldest of them leaves the window.
+/// waits until enough of them leave the window to keep the rolling count at
+/// `MAX_PER_HOUR`.
 ///
 /// The counters live in this process only. They clear when the locker
 /// exits -- a power off, or any way of ending the X session, which unlocks
@@ -98,10 +99,13 @@ impl Ui {
             0
         };
         // Past the backoff cap, keep at most MAX_PER_HOUR failures per
-        // rolling hour: wait until the oldest failure in the window
-        // leaves the hour.
+        // rolling hour. The current failure is already in `recent`, so
+        // wait until enough older failures leave for the next attempt to
+        // make at most MAX_PER_HOUR failures in the hour.
         let window = if self.failures >= HARD_AFTER && self.recent.len() >= MAX_PER_HOUR {
-            self.recent[0] + HOUR_MS - t
+            let len = self.recent.len();
+            let oldest_to_expire = len - MAX_PER_HOUR;
+            self.recent[oldest_to_expire] + HOUR_MS - t
         } else {
             0
         };
@@ -203,21 +207,30 @@ mod tests {
     #[test]
     fn hard_cap_allows_three_failures_per_hour() {
         let mut ui = Ui::new();
-        // twelve quick failures bring the backoff to its cap and fill the window
+        // Twelve quick failures bring the backoff to its cap and fill the window.
         for i in 0..12 {
             ui.record_failure(i * 1000);
         }
-        // the twelfth failure waits for the first to leave the hour
-        assert_eq!(ui.wait_until, HOUR_MS);
-        assert!(ui.wait_message(11_000).unwrap().ends_with("in 59m49s"));
-        // attempts then proceed with the ten-minute backoff...
-        ui.record_failure(HOUR_MS);
-        assert_eq!(ui.wait_until - HOUR_MS, 600_000);
-        ui.record_failure(HOUR_MS + 600_000);
-        assert_eq!(ui.wait_until - (HOUR_MS + 600_000), 600_000);
-        // ...until three sit in the window again: the hour binds
-        ui.record_failure(HOUR_MS + 1_200_000);
-        assert_eq!(ui.wait_until, 2 * HOUR_MS);
+        // Ten of those failures must leave before another attempt: two
+        // remaining plus the next failure make the allowed three.
+        let first_wait = ui.wait_until;
+        assert_eq!(first_wait, HOUR_MS + 9_000);
+        assert!(ui.wait_message(11_000).unwrap().ends_with("in 59m58s"));
+
+        // At the deadline only the two newest earlier failures remain.
+        ui.record_failure(first_wait);
+        assert_eq!(ui.recent.len(), MAX_PER_HOUR);
+        assert_eq!(ui.wait_until - first_wait, THROTTLE_MAX_MS);
+
+        // The next two attempts are spaced by the ten-minute backoff.
+        let second = first_wait + THROTTLE_MAX_MS;
+        ui.record_failure(second);
+        assert_eq!(ui.recent.len(), 2);
+        let third = second + THROTTLE_MAX_MS;
+        ui.record_failure(third);
+        assert_eq!(ui.recent.len(), MAX_PER_HOUR);
+        // With three in the window, the oldest one's expiry binds.
+        assert_eq!(ui.wait_until, first_wait + HOUR_MS);
     }
 
     #[test]

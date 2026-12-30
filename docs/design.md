@@ -63,7 +63,8 @@ configuration (`src/ui.rs` holds the schedule):
   default. The countdown stays on screen and blocks Enter until it runs out.
 - From the 12th failure on the doubling has reached that cap, and a rolling
   window takes over: once three failures sit in the last hour, the next
-  attempt waits until the oldest of them leaves the hour.
+  attempt waits until enough of them leave the hour to keep the rolling
+  count at three.
 
 The counters live in the locker process only, so a power off -- or any way
 of ending the X session, which unlocks the screen anyway -- clears them.

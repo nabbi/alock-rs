@@ -824,10 +824,17 @@ impl Locker {
                                             if let Some(s) = session.take() {
                                                 s.cancel();
                                             }
+                                            self.ui.record_failure(t);
                                             self.ui.phase = Phase::Denied;
                                             self.ui.denied_until = t + DENIED_MS;
-                                            self.ui.message =
-                                                Some(format!("authentication unavailable: {e}"));
+                                            self.ui.len = 0;
+                                            if let Some(m) = self.ui.wait_message(t) {
+                                                self.ui.message = Some(m);
+                                            } else {
+                                                self.ui.message = Some(format!(
+                                                    "authentication unavailable: {e}"
+                                                ));
+                                            }
                                             message_at = t;
                                         }
                                     }
