@@ -603,6 +603,10 @@ impl Locker {
         // The auth helper now running, if any. While `phase` is not
         // `Checking`, it is waiting for an answer to a prompt.
         let mut session: Option<Session> = None;
+        // Prompt answers submitted to the live session. A prompt that
+        // follows one means the previous answer was rejected, so it
+        // counts as a failure (see the `Prompt` handler).
+        let mut prompt_answers: u32 = 0;
         let mut generation = 0u64;
         let mut auth_at = 0u64;
         let mut last_key = 0u64;
@@ -752,13 +756,25 @@ impl Locker {
                                 continue;
                             }
                             if self.ui.phase == Phase::Checking {
-                                // Escape gives up on a slow or stuck module
+                                // Escape gives up on a slow or stuck module.
+                                // An abandoned attempt still counts: otherwise
+                                // Esc before the result arrives makes every
+                                // attempt free, and the backoff never engages.
                                 if key == Key::Escape {
                                     if let Some(s) = session.take() {
                                         s.cancel();
+                                        self.ui.record_failure(t);
+                                        self.ui.phase = Phase::Denied;
+                                        self.ui.denied_until = t + DENIED_MS;
+                                        self.ui.message = self
+                                            .ui
+                                            .wait_message(t)
+                                            .or_else(|| Some("attempt abandoned".into()));
+                                        message_at = t;
+                                    } else {
+                                        self.ui.phase = Phase::Idle;
+                                        self.ui.message = None;
                                     }
-                                    self.ui.phase = Phase::Idle;
-                                    self.ui.message = None;
                                     self.ui_changed();
                                 }
                                 continue;
@@ -784,17 +800,28 @@ impl Locker {
                                 }
                                 Key::Escape => {
                                     password.zeroize();
-                                    self.ui.phase = Phase::Idle;
-                                    // also abandons an attempt waiting at a prompt
+                                    // also abandons an attempt waiting at a prompt;
+                                    // that counts too, like an Esc during Checking
                                     if let Some(s) = session.take() {
                                         s.cancel();
-                                        self.ui.message = None;
+                                        self.ui.record_failure(t);
+                                        self.ui.phase = Phase::Denied;
+                                        self.ui.denied_until = t + DENIED_MS;
+                                        self.ui.message = self
+                                            .ui
+                                            .wait_message(t)
+                                            .or_else(|| Some("attempt abandoned".into()));
+                                        message_at = t;
+                                    } else {
+                                        self.ui.phase = Phase::Idle;
                                     }
                                 }
                                 Key::Enter => {
                                     // a cooldown from earlier failures blocks
-                                    // new attempts; the countdown stays visible
-                                    if session.is_none() && t < self.ui.wait_until {
+                                    // every attempt, including answers to a
+                                    // prompt from a live session; the
+                                    // countdown stays visible
+                                    if t < self.ui.wait_until {
                                         if let Some(m) = self.ui.wait_message(t) {
                                             self.ui.message = Some(m);
                                             message_at = t;
@@ -809,12 +836,20 @@ impl Locker {
                                         continue;
                                     }
                                     let sent = if let Some(s) = session.as_mut() {
-                                        s.answer(password.as_bytes())
+                                        let r = s.answer(password.as_bytes());
+                                        if r.is_ok() {
+                                            prompt_answers = prompt_answers.saturating_add(1);
+                                        }
+                                        r
                                     } else {
                                         generation += 1;
                                         self.ui.message = None;
-                                        auth.start(generation, password.as_bytes(), tx.clone())
-                                            .map(|s| session = Some(s))
+                                        auth.start(generation, password.as_bytes(), tx.clone()).map(
+                                            |s| {
+                                                prompt_answers = 0;
+                                                session = Some(s)
+                                            },
+                                        )
                                     };
                                     password.zeroize();
                                     auth_at = t;
@@ -895,8 +930,20 @@ impl Locker {
                         }
                         AuthEvent::Prompt(m) => {
                             // the module wants more (a one-time code, a second
-                            // password): collect it like the first one
-                            self.ui.message = Some(m);
+                            // password): collect it like the first one.
+                            // A prompt after an answer means that answer was
+                            // rejected and the module is asking again, so
+                            // count it -- otherwise a re-prompting module
+                            // gives unlimited unthrottled guesses in one
+                            // session, with only the session end counted.
+                            // The first prompt is exempt: it is the first
+                            // factor being followed by a second one.
+                            if prompt_answers > 0 {
+                                self.ui.record_failure(t);
+                                self.ui.message = Some(self.ui.wait_message(t).unwrap_or(m));
+                            } else {
+                                self.ui.message = Some(m);
+                            }
                             message_at = t;
                             self.ui.phase = Phase::Idle;
                             auth_at = t;
@@ -1039,7 +1086,15 @@ impl Locker {
                     eprintln!("alock-rs: internal error (panic); still locked");
                     password.zeroize();
                     self.ui.len = 0;
-                    if self.ui.phase == Phase::Typing {
+                    // a panic must not strand a live session either:
+                    // abandon it and count it, like an Esc
+                    if let Some(s) = session.take() {
+                        s.cancel();
+                        let t = self.now();
+                        self.ui.record_failure(t);
+                        self.ui.phase = Phase::Denied;
+                        self.ui.denied_until = t + DENIED_MS;
+                    } else if self.ui.phase == Phase::Typing {
                         self.ui.phase = Phase::Idle;
                     }
                     self.scene.set_clip(None);

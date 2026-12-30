@@ -44,7 +44,7 @@ ways out are a successful authentication and losing the X server:
   the event loop is caught and the loop carries on.
 - PAM runs in a helper process (`alock-rs --auth-helper`, started for each
   attempt). A crashing module is a failed attempt, and a stuck one is
-  killed with Esc or after two minutes.
+  killed with Esc or after two minutes; both count as failures.
 - When the screen is resized or a monitor is plugged in, the window, the
   theme and the buffers are rebuilt to cover the new layout.
 - When another window is mapped or restacked (a notification, say), the
@@ -70,8 +70,11 @@ The counters live in the locker process only, so a power off -- or any way
 of ending the X session, which unlocks the screen anyway -- clears them.
 This throttles whoever sits in front of the screen; it does not replace
 pam_faillock(8), which counts attempts from every door and survives
-reboots. Timed-out attempts count as failures; an attempt abandoned with
-Esc does not.
+reboots. Every guess counts, not just every session: a re-prompt after an
+answer means that answer was rejected, so it is recorded as a failure and
+the wait applies to prompt answers too. Timed-out and Esc-abandoned
+attempts count as failures as well -- otherwise abandoning an attempt
+before its result arrives would make every attempt free.
 
 ## Themes
 
