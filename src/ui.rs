@@ -12,13 +12,13 @@ pub enum Phase {
 
 /// Brute-force throttling. Times are milliseconds since the locker started.
 ///
-/// The first `THROTTLE_AFTER` failures only get the usual `DENIED_MS`
-/// feedback. From there on, every failure pushes the next attempt back by
-/// `THROTTLE_BASE_MS`, doubled per further failure, up to `THROTTLE_MAX_MS`
-/// -- the ten minutes pam_faillock uses by default. Once that cap is reached
-/// (`HARD_AFTER` failures), at most `MAX_PER_HOUR` failures may happen in
-/// any rolling hour: the next attempt waits until the oldest of those three
-/// leaves the window.
+/// Failures before the `THROTTLE_AFTER`-th only get the usual `DENIED_MS`
+/// feedback. From the `THROTTLE_AFTER`-th failure on, every failure pushes
+/// the next attempt back by `THROTTLE_BASE_MS`, doubled per further failure,
+/// up to `THROTTLE_MAX_MS` -- the ten minutes pam_faillock uses by default.
+/// Once that cap is reached (`HARD_AFTER` failures), a rolling window takes
+/// over: once `MAX_PER_HOUR` failures sit in the last hour, the next attempt
+/// waits until the oldest of them leaves the window.
 ///
 /// The counters live in this process only. They clear when the locker
 /// exits -- a power off, or any way of ending the X session, which unlocks
@@ -32,11 +32,13 @@ pub const THROTTLE_BASE_MS: u64 = 10_000;
 pub const THROTTLE_MAX_MS: u64 = 600_000;
 /// Total failures from which the per-hour cap takes over. With a 10 s base
 /// the doubling reaches the cap at failure `THROTTLE_AFTER + 6`; the next
-/// failure switches to the window.
+/// failure can switch to the window.
 pub const HARD_AFTER: u32 = 12;
 /// Failures allowed in any rolling hour once the cap is active.
 pub const MAX_PER_HOUR: usize = 3;
 pub const HOUR_MS: u64 = 3_600_000;
+/// Prefix of every cooldown countdown message.
+const COOLDOWN_PREFIX: &str = "Too many failed attempts.";
 
 pub struct Ui {
     /// Number of characters typed (never the characters themselves).
@@ -96,7 +98,8 @@ impl Ui {
             0
         };
         // Past the backoff cap, keep at most MAX_PER_HOUR failures per
-        // rolling hour: wait until the oldest of them leaves the window.
+        // rolling hour: wait until the oldest failure in the window
+        // leaves the hour.
         let window = if self.failures >= HARD_AFTER && self.recent.len() >= MAX_PER_HOUR {
             self.recent[0] + HOUR_MS - t
         } else {
@@ -112,7 +115,7 @@ impl Ui {
             return None;
         }
         Some(format!(
-            "Too many failed attempts. Next attempt in {}",
+            "{COOLDOWN_PREFIX} Next attempt in {}",
             fmt_wait((self.wait_until - t).div_ceil(1000))
         ))
     }
@@ -129,18 +132,40 @@ impl Ui {
         }
         self.wait_shown = Some(secs);
         Some(format!(
-            "Too many failed attempts. Next attempt in {}",
+            "{COOLDOWN_PREFIX} Next attempt in {}",
             fmt_wait(secs)
         ))
     }
+
+    /// Drop a countdown message whose wait has run out, so the last
+    /// "in 1s" does not linger until the message timeout. Returns true
+    /// when the message was cleared, so the caller can repaint. Other
+    /// messages are left alone.
+    pub fn clear_expired_wait(&mut self, t: u64) -> bool {
+        if self.wait_until == 0 || self.wait_until > t {
+            return false;
+        }
+        if self
+            .message
+            .as_deref()
+            .is_some_and(|m| m.starts_with(COOLDOWN_PREFIX))
+        {
+            self.message = None;
+            self.wait_until = 0;
+            self.wait_shown = None;
+            true
+        } else {
+            false
+        }
+    }
 }
 
-/// "42s", "9m32s", "59m59s".
+/// "42s", "9m32s", "1h00m".
 fn fmt_wait(secs: u64) -> String {
     match secs {
         0..=59 => format!("{secs}s"),
         60..=3599 => format!("{}m{:02}s", secs / 60, secs % 60),
-        _ => format!("{}m", secs / 60),
+        _ => format!("{}h{:02}m", secs / 3600, (secs % 3600) / 60),
     }
 }
 
@@ -184,6 +209,7 @@ mod tests {
         }
         // the twelfth failure waits for the first to leave the hour
         assert_eq!(ui.wait_until, HOUR_MS);
+        assert!(ui.wait_message(11_000).unwrap().ends_with("in 59m49s"));
         // attempts then proceed with the ten-minute backoff...
         ui.record_failure(HOUR_MS);
         assert_eq!(ui.wait_until - HOUR_MS, 600_000);
@@ -207,6 +233,8 @@ mod tests {
         assert_eq!(ui.wait_message(10_000), None);
         assert_eq!(fmt_wait(60), "1m00s");
         assert_eq!(fmt_wait(9 * 60 + 32), "9m32s");
+        assert_eq!(fmt_wait(3600), "1h00m");
+        assert_eq!(fmt_wait(3660), "1h01m");
     }
 
     #[test]
@@ -220,5 +248,27 @@ mod tests {
         assert!(ui.cooldown_tick(999).is_none());
         assert!(ui.cooldown_tick(1_000).is_some()); // next second
         assert_eq!(ui.cooldown_tick(HOUR_MS), None); // wait over
+    }
+
+    #[test]
+    fn clear_expired_wait_drops_only_the_countdown() {
+        let mut ui = Ui::new();
+        for _ in 0..5 {
+            ui.record_failure(0);
+        }
+        ui.message = Some(ui.wait_message(0).unwrap());
+        assert!(!ui.clear_expired_wait(9_999)); // still waiting
+        assert!(ui.message.is_some());
+        assert!(ui.clear_expired_wait(10_000));
+        assert_eq!(ui.message, None);
+        assert_eq!(ui.wait_until, 0);
+        // a non-countdown message survives an expired wait
+        let mut ui = Ui::new();
+        for _ in 0..5 {
+            ui.record_failure(0);
+        }
+        ui.message = Some("Place your finger on the reader".into());
+        assert!(!ui.clear_expired_wait(10_000));
+        assert!(ui.message.is_some());
     }
 }

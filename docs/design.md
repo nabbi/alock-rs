@@ -62,8 +62,8 @@ configuration (`src/ui.rs` holds the schedule):
   further failure, up to 10 minutes -- the limit pam_faillock uses by
   default. The countdown stays on screen and blocks Enter until it runs out.
 - From the 12th failure on the doubling has reached that cap, and a rolling
-  window takes over: at most 3 failures per hour. The next attempt waits
-  until the oldest of the last three leaves the hour.
+  window takes over: once three failures sit in the last hour, the next
+  attempt waits until the oldest of them leaves the hour.
 
 The counters live in the locker process only, so a power off -- or any way
 of ending the X session, which unlocks the screen anyway -- clears them.

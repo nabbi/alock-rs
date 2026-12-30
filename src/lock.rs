@@ -799,6 +799,12 @@ impl Locker {
                                             self.ui.message = Some(m);
                                             message_at = t;
                                         }
+                                        // still count the keypress, so a
+                                        // pre-typed password is not wiped
+                                        // by the typing timeout
+                                        self.ui.len = password.chars().count();
+                                        self.ui.keypresses += 1;
+                                        last_key = t;
                                         self.ui_changed();
                                         continue;
                                     }
@@ -902,7 +908,13 @@ impl Locker {
                     self.ui.len = 0;
                     self.ui.phase = Phase::Denied;
                     self.ui.denied_until = t + DENIED_MS;
-                    self.ui.message = Some("authentication timed out".into());
+                    // like a rejected attempt, a throttled timeout shows
+                    // the countdown straight away
+                    if let Some(m) = self.ui.wait_message(t) {
+                        self.ui.message = Some(m);
+                    } else {
+                        self.ui.message = Some("authentication timed out".into());
+                    }
                     message_at = t;
                     self.ui_changed();
                 }
@@ -917,14 +929,22 @@ impl Locker {
                     self.ui.phase = Phase::Idle;
                     self.ui_changed();
                 }
-                // keep the cooldown countdown fresh while it runs
-                if session.is_none()
-                    && !self.ui.denied(t)
-                    && let Some(m) = self.ui.cooldown_tick(t)
-                {
-                    self.ui.message = Some(m);
-                    message_at = t;
-                    self.ui_changed();
+                // keep the cooldown countdown fresh while it runs, and
+                // drop it once the wait has run out instead of leaving
+                // the last "in 1s" up until the message timeout
+                if session.is_none() && !self.ui.denied(t) {
+                    let mut changed = false;
+                    if let Some(m) = self.ui.cooldown_tick(t) {
+                        self.ui.message = Some(m);
+                        message_at = t;
+                        changed = true;
+                    }
+                    if self.ui.clear_expired_wait(t) {
+                        changed = true;
+                    }
+                    if changed {
+                        self.ui_changed();
+                    }
                 }
                 // a prompt stays up for as long as the helper waits for its answer
                 if self.ui.message.is_some()
