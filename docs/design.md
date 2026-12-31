@@ -76,6 +76,10 @@ the wait applies to prompt answers too. Timed-out and Esc-abandoned
 attempts count as failures as well -- otherwise abandoning an attempt
 before its result arrives would make every attempt free.
 
+While a wait blocks the answer to a prompt, the countdown covers the prompt
+and the two-minute limit on the helper is held, so waiting is not itself
+counted. The prompt comes back when the wait runs out.
+
 ## Themes
 
 Each `-bg` type is a theme in `src/theme/`: `plain.rs` (`blank`, `image`),

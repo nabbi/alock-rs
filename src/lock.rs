@@ -607,6 +607,9 @@ impl Locker {
         // follows one means the previous answer was rejected, so it
         // counts as a failure (see the `Prompt` handler).
         let mut prompt_answers: u32 = 0;
+        // The prompt the live session waits at, to put back on screen once
+        // a cooldown countdown that covered it has run out.
+        let mut prompt: Option<String> = None;
         let mut generation = 0u64;
         let mut auth_at = 0u64;
         let mut last_key = 0u64;
@@ -847,6 +850,7 @@ impl Locker {
                                         auth.start(generation, password.as_bytes(), tx.clone()).map(
                                             |s| {
                                                 prompt_answers = 0;
+                                                prompt = None;
                                                 session = Some(s)
                                             },
                                         )
@@ -938,6 +942,7 @@ impl Locker {
                             // session, with only the session end counted.
                             // The first prompt is exempt: it is the first
                             // factor being followed by a second one.
+                            prompt = Some(m.clone());
                             if prompt_answers > 0 {
                                 self.ui.record_failure(t);
                                 self.ui.message = Some(self.ui.wait_message(t).unwrap_or(m));
@@ -952,8 +957,12 @@ impl Locker {
                     self.ui_changed();
                 }
 
-                // timeouts
-                if session.is_some() && t.saturating_sub(auth_at) > AUTH_TIMEOUT_MS {
+                // timeouts; a cooldown that blocks the answer to a prompt does
+                // not run the session's clock down, or waiting it out would
+                // itself be recorded as a failure
+                if session.is_some()
+                    && t.saturating_sub(auth_at.max(self.ui.wait_until)) > AUTH_TIMEOUT_MS
+                {
                     if let Some(s) = session.take() {
                         s.cancel();
                     }
@@ -986,7 +995,7 @@ impl Locker {
                 // keep the cooldown countdown fresh while it runs, and
                 // drop it once the wait has run out instead of leaving
                 // the last "in 1s" up until the message timeout
-                if session.is_none() && !self.ui.denied(t) {
+                if !self.ui.denied(t) {
                     let mut changed = false;
                     if let Some(m) = self.ui.cooldown_tick(t) {
                         self.ui.message = Some(m);
@@ -994,6 +1003,11 @@ impl Locker {
                         changed = true;
                     }
                     if self.ui.clear_expired_wait(t) {
+                        // a session still waiting gets its prompt back
+                        if session.is_some() {
+                            self.ui.message = prompt.clone();
+                            message_at = t;
+                        }
                         changed = true;
                     }
                     if changed {

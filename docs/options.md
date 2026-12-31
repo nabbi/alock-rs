@@ -24,7 +24,8 @@ Keys: Enter submits (an empty Enter is allowed, for fingerprint or U2F
 stacks), Backspace / Ctrl-H deletes, Esc / Ctrl-U clears. Typed input is
 cleared after 15 s idle. While PAM runs, the screen keeps animating, PAM
 info messages such as "Place your finger…" are shown on screen, and Esc
-abandons the attempt (counted as a failure, like a timeout). If the PAM stack asks for something more after the
-password (a one-time code), its prompt is shown and the next line you type
-answers it. The account must also pass PAM's account check; an expired
-password still unlocks, a locked or expired account does not.
+abandons the attempt (counted as a failure, like a timeout). If the PAM
+stack asks for something more after the password (a one-time code), its
+prompt is shown and the next line you type answers it. The account must
+also pass PAM's account check; an expired password still unlocks, a locked
+or expired account does not.

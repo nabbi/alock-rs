@@ -10,3 +10,7 @@
 - Only the default X screen is locked; all of its RandR monitors are covered.
   Zaphod multi-screen setups are not supported.
 - The visual must be 24/32-bit TrueColor.
+- The brute-force throttle cannot tell a re-prompt from a further factor.
+  The first prompt after the password is taken as a second factor; any
+  prompt after that counts as a failed attempt, so a PAM stack that asks
+  three or more questions records a failure on every successful unlock.
